@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.pytest_cache/
+
+# Local user configuration (contains personal game path)
+config.json
+
+# Local session notes (never push to GitHub)
+SESSION_SUMMARY.md
+.local/
+local_notes/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
