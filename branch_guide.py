@@ -26,11 +26,27 @@ class BranchAlert:
     jewel_recommended: bool = False
 
 
+_ROOM_DISPATCHER_RE = re.compile(r"^(D_[ABC]|A_|[A-FPZ]?)(\d{2})\.MES$")
+
+
 def _yn(ok: bool) -> str:
     return "✅" if ok else "❌"
 
 
-def _detect_curated_alerts(state: GameState) -> list[BranchAlert]:
+def _active_room_branch(
+    solver: "HintSolver", room_mes: str, flags: bytes
+) -> ai5_engine.JzBlock | None:
+    """Return the first matching top-level JZ branch in a room-dispatcher script (`X##.MES`)."""
+    for blk in solver._get_room_chain(room_mes.upper()):
+        val = blk.expr.eval_with(flags)
+        if val is not None and val != 0:
+            return blk
+    return None
+
+
+def _detect_curated_alerts(
+    state: GameState, solver: "HintSolver | None" = None
+) -> list[BranchAlert]:
     up = state.mes_name.upper()
     flags = state.flags
     held = set(state.items)
@@ -73,20 +89,24 @@ def _detect_curated_alerts(state: GameState) -> list[BranchAlert]:
 
     # 2b. Infirmary Mio event (09.MES)
     if up == "09.MES" and flags[0xBD] == 0:
-        alerts.append(
-            BranchAlert(
-                kind="route_split",
-                badge="🔀 路线分歧",
-                title="保健室 · 亚由美线关键条件",
-                light_text="这里会触发决定后续路线走向的关键事件，建议留一个宝玉存档。",
-                guide_text=(
-                    "• 在保健室遇上澪的事件，会让后续书房剧情锁向【亚由美线】；\n"
-                    "• 若想保留进入【共通 / 美月·绘里子线】的分支，建议先在此放置宝玉存档。"
-                ),
-                debug_text=f"09.MES: sets F[0xc1]=2 -> C09_01.MES (F[0xc1] currently {flags[0xc1]})",
-                jewel_recommended=True,
+        blk_09 = _active_room_branch(solver, "09.MES", flags) if solver is not None else None
+        if solver is None or (
+            blk_09 is not None and "C09_01.MES" in [j.upper() for j in blk_09.mes_jumps]
+        ):
+            alerts.append(
+                BranchAlert(
+                    kind="route_split",
+                    badge="🔀 路线分歧",
+                    title="保健室 · 亚由美线关键条件",
+                    light_text="这里会触发决定后续路线走向的关键事件，建议留一个宝玉存档。",
+                    guide_text=(
+                        "• 在保健室遇上澪的事件，会让后续书房剧情锁向【亚由美线】；\n"
+                        "• 若想保留进入【共通 / 美月·绘里子线】的分支，建议先在此放置宝玉存档。"
+                    ),
+                    debug_text=f"09.MES: sets F[0xc1]=2 -> C09_01.MES (F[0xc1] currently {flags[0xc1]})",
+                    jewel_recommended=True,
+                )
             )
-        )
 
     # 3. Study door -> A route (Isekai / True route entry)
     if up in ("33_01.MES", "A33.MES"):
@@ -174,16 +194,24 @@ def _detect_curated_alerts(state: GameState) -> list[BranchAlert]:
 
     # 7. C-route (Ayumi) choices & split into D-route (Mio) & endings
     if up == "C05.MES":
-        alerts.append(
-            BranchAlert(
-                kind="key_choice",
-                badge="⚖️ 关键选项",
-                title="亚由美线 · 学校前行动选择",
-                light_text="此处选项会影响接下来的同行对象与路线进程。",
-                guide_text="• 选择「由我代替结城去」或「由我送澪回家」，将切往不同的人物互动分支。",
-                debug_text="C05.MES: choice V[21]=1 vs V[21]=2",
+        blk_c05 = _active_room_branch(solver, "C05.MES", flags) if solver is not None else None
+        if solver is None or (
+            blk_c05 is not None
+            and (
+                blk_c05.expr.to_str() == "(F[0x171] == 1)"
+                or "C27.MES" in [j.upper() for j in blk_c05.mes_jumps]
             )
-        )
+        ):
+            alerts.append(
+                BranchAlert(
+                    kind="key_choice",
+                    badge="⚖️ 关键选项",
+                    title="亚由美线 · 学校前行动选择",
+                    light_text="此处选项会影响接下来的同行对象与路线进程。",
+                    guide_text="• 选择「由我代替结城去」或「由我送澪回家」，将切往不同的人物互动分支。",
+                    debug_text="C05.MES (F[0x171]==1): choice V[21]=1 vs V[21]=2",
+                )
+            )
     if up == "C25_02.MES":
         alerts.append(
             BranchAlert(
@@ -196,17 +224,21 @@ def _detect_curated_alerts(state: GameState) -> list[BranchAlert]:
             )
         )
     if up in ("C08.MES", "C08_01.MES") and flags[0x16D] == 1:
-        alerts.append(
-            BranchAlert(
-                kind="route_split",
-                badge="🔀 路线分歧",
-                title="亚由美线 → 切入【澪线】",
-                light_text="此事件会从当前路线切换至澪线，建议留宝玉存档。",
-                guide_text="• 在历史研究室遇上澪后继续推进，将会从【亚由美线】切换至【澪线】。",
-                debug_text=f"{up}: F[0x16d]={flags[0x16d]} -> D08_02.MES",
-                jewel_recommended=True,
+        blk_c08 = _active_room_branch(solver, "C08.MES", flags) if solver is not None else None
+        if solver is None or (
+            blk_c08 is not None and "D08_02.MES" in [j.upper() for j in blk_c08.mes_jumps]
+        ):
+            alerts.append(
+                BranchAlert(
+                    kind="route_split",
+                    badge="🔀 路线分歧",
+                    title="亚由美线 → 切入【澪线】",
+                    light_text="此事件会从当前路线切换至澪线，建议留宝玉存档。",
+                    guide_text="• 在历史研究室遇上澪后继续推进，将会从【亚由美线】切换至【澪线】。",
+                    debug_text=f"{up}: F[0x16d]={flags[0x16d]} -> D08_02.MES",
+                    jewel_recommended=True,
+                )
             )
-        )
     if up == "C27_02.MES":
         alerts.append(
             BranchAlert(
@@ -396,13 +428,19 @@ def _detect_dynamic_alerts(solver: "HintSolver", state: GameState) -> list[Branc
     buf = solver.vmes.read_decompressed(up)
 
     # 1. Dynamic standalone choice menu detector (V[21]==1 vs V[21]==2 without V[13])
-    if "見る・調べる".encode("cp932") not in buf:
-        p1 = buf.find(b"\x0b\x80\x15\x01\xef\xff")
-        p2 = buf.find(b"\x0b\x80\x15\x02\xef\xff")
-        if p1 != -1 and p2 != -1 and p1 + 10 <= len(buf) and p2 + 10 <= len(buf):
+    # For room-dispatcher scripts (X##.MES), strictly scope scanning to the currently active branch!
+    if _ROOM_DISPATCHER_RE.match(up):
+        active_blk = _active_room_branch(solver, up, state.flags)
+        scan_start, scan_end = (active_blk.offset, active_blk.target) if active_blk else (0, 0)
+    else:
+        scan_start, scan_end = 0, len(buf)
+    if scan_end > scan_start and "見る・調べる".encode("cp932") not in buf[scan_start:scan_end]:
+        p1 = buf.find(b"\x0b\x80\x15\x01\xef\xff", scan_start, scan_end)
+        p2 = buf.find(b"\x0b\x80\x15\x02\xef\xff", scan_start, scan_end)
+        if p1 != -1 and p2 != -1 and p1 + 10 <= scan_end and p2 + 10 <= scan_end:
             tgt1 = struct.unpack_from("<I", buf, p1 + 6)[0]
             tgt2 = struct.unpack_from("<I", buf, p2 + 6)[0]
-            if p1 + 10 < tgt1 <= len(buf) and p2 + 10 < tgt2 <= len(buf):
+            if p1 + 10 < tgt1 <= scan_end and p2 + 10 < tgt2 <= scan_end:
                 s1 = buf[p1 + 10 : tgt1]
                 s2 = buf[p2 + 10 : tgt2]
                 j1, _, _, _ = ai5_engine.scan_refs(s1)
@@ -569,7 +607,7 @@ def detect_branch_alerts(solver: "HintSolver", state: GameState) -> list[BranchA
     """Return curated or dynamic route-branch / key-choice alerts plus proactive item-pickup alerts."""
     if not state.mes_name or state.source == "none":
         return []
-    curated = _detect_curated_alerts(state)
+    curated = _detect_curated_alerts(state, solver)
     base = curated if curated else _detect_dynamic_alerts(solver, state)
     item_alerts = detect_item_pickup_alerts(solver, state, base)
     return base + item_alerts

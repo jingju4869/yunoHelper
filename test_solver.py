@@ -372,10 +372,14 @@ def test_world_graph_and_causal_dataflow(solver: HintSolver) -> None:
         )
         assert rx.status_kind == "go_room" and "海岸" in rx.steps[0].title, f"Flavor leak in {idle_sc}: {rx}"
 
-    # 3. FLAG12 (06_01.MES): intro-only flags in 07.MES (F[0xc2]) and 08.MES (F[0x100]) must NOT be listed as events
-    raw12 = open(os.path.join(GAME_DIR, "FLAG12"), "rb").read()
-    st12 = state_reader._parse_flag_blob(raw12, "save_file", "FLAG12")
-    r12 = solver.solve(st12)
+    # 3. Common-route 06_01.MES (synthetic): intro-only flags in 07.MES (F[0xc2]) and 08.MES (F[0x100]) must NOT be listed as events
+    f_06 = bytearray(4096)
+    f_06[0xB5] = 1
+    f_06[0xB8] = 1
+    f_06[0xBC] = 1
+    f_06[0xBD] = 0
+    st06 = state_reader.GameState("save_file", "Synthetic06", "06_01.MES", bytes(f_06))
+    r12 = solver.solve(st06)
     step_scenes_12 = {s.scene_mes for s in r12.steps}
     assert "07.MES" not in step_scenes_12 and "08.MES" not in step_scenes_12, f"Intro room leaked: {step_scenes_12}"
     assert {"09.MES", "05.MES", "10.MES"}.issubset(step_scenes_12), f"Missing real events: {step_scenes_12}"
@@ -409,9 +413,13 @@ def test_multi_event_route_classification(solver: HintSolver, base_flags: bytes)
     assert "丰富" in by_mes_c["C04.MES"].detail and "ジオ・テクニクス前" in by_mes_c["C04.MES"].detail
     assert "美月" in by_mes_c["C06.MES"].detail and "ジオ・テクニクス前" in res_c.summary
 
-    # 2. Mutually exclusive 3-way route split in FLAG12 (06_01.MES: 09 Mio->C, 05 Kanna, 10 Eriko)
-    raw12 = open(os.path.join(GAME_DIR, "FLAG12"), "rb").read()
-    st12 = state_reader._parse_flag_blob(raw12, "save_file", "FLAG12")
+    # 2. Mutually exclusive 3-way route split in 06_01.MES (synthetic: 09 Mio->C, 05 Kanna, 10 Eriko)
+    f_06_split = bytearray(4096)
+    f_06_split[0xB5] = 1
+    f_06_split[0xB8] = 1
+    f_06_split[0xBC] = 1
+    f_06_split[0xBD] = 0
+    st12 = state_reader.GameState("save_file", "Synthetic06Split", "06_01.MES", bytes(f_06_split))
     r12 = solver.solve(st12)
     by_mes_12 = {s.scene_mes: s for s in r12.steps}
     assert by_mes_12["09.MES"].tag_kind == "cross" and "亚由美线" in by_mes_12["09.MES"].tag and "互斥" in by_mes_12["09.MES"].tag
@@ -749,6 +757,44 @@ def test_item_provenance_and_pickup_alerts(solver: HintSolver, base_flags: bytes
     print("[PASS] Test 17 (Item provenance classification & proactive pickup alerts): OK")
 
 
+def test_room_dispatcher_active_branch_alerts(solver: HintSolver) -> None:
+    # 1. C05.MES Branch[12] (F[0x1b2]=1 overrides F[0x171]=1): talking to Eriko, NO choice!
+    f_c05_b12 = bytearray(4096)
+    f_c05_b12[0x171] = 1
+    f_c05_b12[0x1B2] = 1
+    res_b12 = solver.solve(
+        state_reader.GameState("live_ram", "Test", "C05.MES", bytes(f_c05_b12), items=(9, 4, 1, 2), has_inventory=True)
+    )
+    assert not any(a.kind == "key_choice" for a in res_b12.branch_alerts), (
+        f"Stale choice alert leaked on C05 Branch[12]: {res_b12.branch_alerts}"
+    )
+
+    # 2. C05.MES Branch[19] (only F[0x171]=1): MUST emit Yuki/Mio choice alert
+    f_c05_b19 = bytearray(4096)
+    f_c05_b19[0x171] = 1
+    res_b19 = solver.solve(
+        state_reader.GameState("live_ram", "Test", "C05.MES", bytes(f_c05_b19), items=(9, 4, 1), has_inventory=True)
+    )
+    assert any(a.kind == "key_choice" and "学校前行动选择" in a.title for a in res_b19.branch_alerts), (
+        f"Expected C05 choice alert on Branch[19], got {res_b19.branch_alerts}"
+    )
+
+    # 3. C08.MES: F[0x16d]=1 alone -> D08_02 alert; F[0x16d]=1 + F[0x19b]=1 -> overridden, NO alert
+    f_c08_on = bytearray(4096)
+    f_c08_on[0x16D] = 1
+    res_c08_on = solver.solve(state_reader.GameState("live_ram", "Test", "C08.MES", bytes(f_c08_on)))
+    assert any("澪线" in a.title for a in res_c08_on.branch_alerts), (
+        f"Expected C08->D08_02 alert, got {res_c08_on.branch_alerts}"
+    )
+    f_c08_off = bytearray(f_c08_on)
+    f_c08_off[0x19B] = 1
+    res_c08_off = solver.solve(state_reader.GameState("live_ram", "Test", "C08.MES", bytes(f_c08_off)))
+    assert not any("澪线" in a.title for a in res_c08_off.branch_alerts), (
+        f"Stale C08->D08_02 alert leaked when F[0x19b]=1: {res_c08_off.branch_alerts}"
+    )
+    print("[PASS] Test 18 (Room-dispatcher active-branch alert scoping C05/C08): OK")
+
+
 def test_gui_smoke(solver: HintSolver, base_flags: bytes) -> None:
     root = tk.Tk()
     app = YunoHintApp(root, poll_ms=5000)
@@ -800,10 +846,11 @@ def main() -> None:
     test_worker_increment_prereq_and_c28_bounce_guard(solver)
     test_move_subscene_and_external_item_scripts(solver)
     test_item_provenance_and_pickup_alerts(solver, base_flags)
+    test_room_dispatcher_active_branch_alerts(solver)
     test_real_saves_robustness(solver)
     test_state_reader()
     test_gui_smoke(solver, base_flags)
-    print("\nALL 17 TESTS PASSED.")
+    print("\nALL 18 TESTS PASSED.")
 
 
 if __name__ == "__main__":

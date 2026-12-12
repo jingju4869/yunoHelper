@@ -95,6 +95,7 @@ app.py (Tkinter 悬浮窗, 500ms 轮询 + _ui_signature 防抖 + 384x216 预览�
 | 对女守卫使用磁卡（`C24_04 -> B16I.MES`）或枯井用绳子（`30_01 -> 30I.MES`）识别不到 | 道具交互逻辑写在外部 `*I.MES` 脚本中，不在主场景脚本内 | `_parse_item_script_rules` 将外部道具脚本内联为 `verb_id=0` 规则；`get_script_item_pickups` 为 `30_01.MES` 补充 `30I.MES` | Test 10, 16 |
 | 遇到缺失道具时笼统提示“去其他路线拿”，玩家分不清是自己漏拿还是本来就拿不到 | YU-NO 的 A.D.M.S. 机制存在“同线时间悖论”（如 `C02_05` 缺【丰富的密会照片】，实际在下一场景 `C20_02` 才拿到）与“他线专属道具”（如 `E28_05` 缺【超念石】） | 建立全 19 个道具的 `ITEM_SOURCES` 来源表与 `classify_missing_item` 4 类精准判别（`now_reachable` / `same_route_missed` / `same_route_later` / `other_route_only`），并红/黄配色区分 | Test 7, 17 |
 | 主动防漏拿提醒在常态房间（如 `C24_01`）频繁误报 | 同一常态房间脚本里同时包含平时对话和特定剧情阶段的拾取分支，如果只看脚本名不检 Flag 就会一直误报 | 动态解析 `［...］を手に入れました` 的所有外层 `JzBlock`，通过 `_eval_route_flags_only` 严格校验 `F[>=0x80]`（如 `C24_01` 必须满足 `F[0x169]==1 && F[0x313]==0`），同时跳过序盘自动道具与已持有一枚时的白/黑奖章底座 | Test 17 |
+| 入房调度脚本（如 `C05.MES`、`C08.MES`、`09.MES`）在后续阶段误报已过期的关键选项/切线预警 | 入房调度脚本 `X##.MES` 包含数十个顶层 `if/else-if` 分支；若只按文件名匹配或对整份 `buf` 扫描 `V[21]==1/2`，会把其他分支里的选项误报到当前剧情上 | `branch_guide.py` 新增 `_active_room_branch` 获取当前真正命中的首个顶层分支；策划预警与动态选项扫描均严格限定在 `[active_blk.offset, active_blk.target)` 范围内（保持文件绝对偏移 `tgt1/tgt2` 有效） | Test 18 |
 | 500ms 轮询导致界面闪烁，或部分嵌入 Python 环境启动报 `No module named 'tkinter'` | 无状态签名对比会反复重绘；某些独立发行版 Python（如 Strata 内嵌 Python）未打包 Tcl/Tk | `app.py` 使用 `_ui_signature` / `_last_preview_sig` 防抖；运行与测试统一使用带 `tkinter` 的系统 Python | Test 6 |
 
 ---
