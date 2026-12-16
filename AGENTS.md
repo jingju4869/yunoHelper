@@ -1,5 +1,7 @@
 # AGENTS.md — AI Agent 技术排错与版本适配指南
 
+> **项目状态**：原作者已完成全流程通关并归档本项目（停止维护）。本文档保留完整底层规格与排错经验，供后续 Fork 维护者与 AI Coding Agent 直接接手。
+
 本文档面向后续接手维护、排错或做跨版本适配的 AI Coding Agent 与开发者，系统梳理了 **YU-NO 实时攻略提示助手（`yuno-hint-helper`）** 的架构、AI5WIN/AI5CHS 底层数据约定、开发过程中踩过的全部真实坑点，以及适配其他版本游戏的操作清单。
 
 ---
@@ -9,7 +11,7 @@
 1. **严格只读**：绝不对游戏目录内的任何文件执行写入/修改操作，也绝不对游戏进程调用 `WriteProcessMemory`。
 2. **零第三方依赖**：保持纯 Python 3.10+ 标准库（`tkinter` + `ctypes` + `struct` + `re` + `json`），避免引入需要 `pip install` 的外部包。
 3. **不泄露个人路径与本地记录**：不要在代码中硬编码本地游戏路径（统一走 `config.json` 或环境变量 `YUNO_GAME_DIR`）；本地会话记录如 `SESSION_SUMMARY.md` 必须保留在 `.gitignore` 中。
-4. **任何逻辑修改后必须跑回归测试**：使用带 `tkinter` 的系统 Python 运行 `python test_solver.py`，确保全部 17 项测试通过后再交付。
+4. **任何逻辑修改后必须跑回归测试**：使用带 `tkinter` 的系统 Python 运行 `python test_solver.py`，确保全部 35 项测试通过后再交付。
 
 ---
 
@@ -81,7 +83,7 @@ app.py (Tkinter 悬浮窗, 500ms 轮询 + _ui_signature 防抖 + 384x216 预览�
 
 ## 4. 开发过程中遇到的真实问题与排错手册
 
-下列问题均已沉淀为 `test_solver.py` 中的 17 项回归测试，排查新 Bug 时请先对照下表：
+下列问题均已沉淀为 `test_solver.py` 中的 35 项回归测试，排查新 Bug 时请先对照下表：
 
 | 现象 / 问题 | 根因 | 已实施的解决方案 | 对应测试 |
 | --- | --- | --- | --- |
@@ -96,7 +98,9 @@ app.py (Tkinter 悬浮窗, 500ms 轮询 + _ui_signature 防抖 + 384x216 预览�
 | 遇到缺失道具时笼统提示“去其他路线拿”，玩家分不清是自己漏拿还是本来就拿不到 | YU-NO 的 A.D.M.S. 机制存在“同线时间悖论”（如 `C02_05` 缺【丰富的密会照片】，实际在下一场景 `C20_02` 才拿到）与“他线专属道具”（如 `E28_05` 缺【超念石】） | 建立全 19 个道具的 `ITEM_SOURCES` 来源表与 `classify_missing_item` 4 类精准判别（`now_reachable` / `same_route_missed` / `same_route_later` / `other_route_only`），并红/黄配色区分 | Test 7, 17 |
 | 主动防漏拿提醒在常态房间（如 `C24_01`）频繁误报 | 同一常态房间脚本里同时包含平时对话和特定剧情阶段的拾取分支，如果只看脚本名不检 Flag 就会一直误报 | 动态解析 `［...］を手に入れました` 的所有外层 `JzBlock`，通过 `_eval_route_flags_only` 严格校验 `F[>=0x80]`（如 `C24_01` 必须满足 `F[0x169]==1 && F[0x313]==0`），同时跳过序盘自动道具与已持有一枚时的白/黑奖章底座 | Test 17 |
 | 入房调度脚本（如 `C05.MES`、`C08.MES`、`09.MES`）在后续阶段误报已过期的关键选项/切线预警 | 入房调度脚本 `X##.MES` 包含数十个顶层 `if/else-if` 分支；若只按文件名匹配或对整份 `buf` 扫描 `V[21]==1/2`，会把其他分支里的选项误报到当前剧情上 | `branch_guide.py` 新增 `_active_room_branch` 获取当前真正命中的首个顶层分支；策划预警与动态选项扫描均严格限定在 `[active_blk.offset, active_blk.target)` 范围内（保持文件绝对偏移 `tgt1/tgt2` 有效） | Test 18 |
-| 500ms 轮询导致界面闪烁，或部分嵌入 Python 环境启动报 `No module named 'tkinter'` | 无状态签名对比会反复重绘；某些独立发行版 Python（如 Strata 内嵌 Python）未打包 Tcl/Tk | `app.py` 使用 `_ui_signature` / `_last_preview_sig` 防抖；运行与测试统一使用带 `tkinter` 的系统 Python | Test 6 |
+| 500ms 轮询导致界面闪烁，或部分嵌入 Python 环境启动报 `No module named 'tkinter'` | 无状态签名对比会反复重绘；某些独立发行版 Python（如 Strata 内嵌 Python）未打包 Tcl/Tk | `app.py` 使用 `_ui_signature` / `_last_preview_sig` 防抖；无点击热区时自动隐藏预览图；运行与测试统一使用带 `tkinter` 的系统 Python | Test 6 |
+| 部分场景（如 `31_04` / `F26_01`）需要反复点击凑满交互次数，早期误报“当前场景已探索完毕” | 仅靠单步 Flag 写入无法识别 `V[16]` 递进计时器，且未正确解析被阻止的 Move 写者或非 `_01` 枢纽房间 | 支持循环计数进度提示（如 `0/12`、`5/20`）、Stage 2b/3c 多跳外部解锁链、背包门控房间分支（如 `F03` 木刀检查）与跨线 BFS 隔离 | Test 19–25, 29–30, 32–34 |
+| 剑之岬洞窟迷宫名称错乱、石门未开误穿、双奖章/数织谜题及终盘符文无指引 | `D_A*`/`D_B*`/`D_C*` 房间编号与普通房间重叠；石门由 `.A6` 门控；数织答案硬编码易剧透 | 新增洞窟专属房名与逐步转向导航、OR 热区约束提取、运行时从 `CROSMAIN.MES` 动态提取 12×12 数织答案（GUI 默认折叠隐藏），并补全隐藏宝玉预警、终盘 `CROS_IN.MES` 进度与 `A_13_03.MES` 真结局逃脱指引 | Test 26–28, 31, 35 |
 
 ---
 
@@ -129,7 +133,7 @@ app.py (Tkinter 悬浮窗, 500ms 轮询 + _ui_signature 防抖 + 384x216 预览�
 
 当用户报告「某场景提示不对 / 卡关 / 误报」时，建议按以下 4 步快速定位：
 
-1. **先跑基线测试**：`python test_solver.py`（< 1 秒），确认现有 17 项回归全绿。
+1. **先跑基线测试**：`python test_solver.py`（< 1 秒），确认现有 35 项回归全绿。
 2. **抓取现场快照**：调用 `state_reader.read_state(game_dir)` 打印 `mes_name`、`bg_name`、`a6_name`、`items`、`vars_v[16]` 以及 `solver.solve(st)` 的完整输出。
 3. **直读目标剧本字节码**：用 `ai5_engine.ArcArchive(vMES.ARC).read_decompressed(mes_name)` 配合 `parse_jz_blocks` / `parse_top_level_room_chain` / `scan_refs` 检查真实触发条件，不要凭记忆猜剧情或 Flag。
 4. **修复并固化回归用例**：在 `test_solver.py` 中用合成的 `bytearray(4096)` 构造确定性测试（避免依赖会随游玩变化的 `FLAG10`），确保老测试与新测试全部通过后再重启用户的 `app.py` 悬浮窗。

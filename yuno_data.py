@@ -53,7 +53,7 @@ ROOM_NAMES: dict[str, str] = {
     "34": "书房 (真结局线)",
     "35": "书房",
     "36": "亚由美办公室",
-    "37": "剑之岬洞窟",
+    "37": "公司地下实验室",
     "50": "异世界 · 边境 / 村落",
     "51": "异世界 · 边境地带",
     "52": "异世界 · 草原 / 休息处",
@@ -182,11 +182,11 @@ ITEM_SOURCES: dict[int, dict] = {
         "routes": {
             "D": (
                 ("D_A15_01.MES", "D_A15_02.MES", "D_B15_01.MES", "D_B15_02.MES", "D_C15_01.MES"),
-                "神奈房间",
+                "洞窟石室 (铁剑处)",
             ),
         },
         "consumable": False,
-        "route_summary": "澪线 · 神奈房间",
+        "route_summary": "澪线 · 洞窟石室 (铁剑处)",
     },
     9: {
         "routes": {
@@ -236,28 +236,28 @@ ITEM_SOURCES: dict[int, dict] = {
         "routes": {
             "D": (
                 ("D_A08_01.MES", "D_A12_01.MES", "D_A12_02.MES", "D_B08_01.MES", "D_B12_01.MES", "D_B12_02.MES"),
-                "澪家门前 / 历史研究室",
+                "洞窟左岔路尽头 / 深处大厅",
             ),
         },
         "consumable": True,
-        "route_summary": "澪线 · 澪家门前 / 历史研究室",
+        "route_summary": "澪线 · 洞窟左岔路尽头 / 深处大厅",
     },
     15: {
         "routes": {
             "D": (
                 ("D_A08_01.MES", "D_A12_01.MES", "D_A12_02.MES", "D_B08_01.MES", "D_B12_01.MES", "D_B12_02.MES"),
-                "澪家门前 / 历史研究室",
+                "洞窟左岔路尽头 / 深处大厅",
             ),
         },
         "consumable": True,
-        "route_summary": "澪线 · 澪家门前 / 历史研究室",
+        "route_summary": "澪线 · 洞窟左岔路尽头 / 深处大厅",
     },
     16: {
         "routes": {
-            "D": (("D_A16_02.MES", "D_C16_02.MES"), "通往学校的坡道"),
+            "D": (("D_A16_02.MES", "D_C16_02.MES"), "洞窟地下石棺室"),
         },
         "consumable": False,
-        "route_summary": "澪线(美月同行) · 通往学校的坡道",
+        "route_summary": "澪线 · 洞窟地下石棺室",
     },
     17: {
         "routes": {
@@ -362,8 +362,16 @@ JP_OBJECT_TRANSLATIONS: dict[str, str] = {
     "ライト": "灯",
     "テレビ": "电视",
     "ソファー": "沙发",
+    "ボタン": "按钮",
+    "その装置": "刷卡装置",
+    "電灯": "电灯",
+    "天井": "天花板",
+    "床": "地板",
+    "カベ": "墙壁",
+    "ドアのノブ": "门把手",
     "ドア": "门",
     "玄関": "玄关",
+    "チャイム": "门铃",
     "呼び鈴": "门铃",
     "ベッド": "床",
     "机": "书桌",
@@ -393,6 +401,7 @@ JP_OBJECT_TRANSLATIONS: dict[str, str] = {
     "植え込み": "花坛",
     "銀行": "银行",
     "工事の人に渡すものじゃないな": "工地工人",
+    "緑": "绿树/灌木",
 }
 
 JP_SPEAKER_TRANSLATIONS: dict[str, str] = {
@@ -465,6 +474,14 @@ ROOM_HOTSPOT_OVERRIDES: dict[str, dict[int, str]] = {
     "C24_02": _DOC_PICKUP_OVERRIDES,
     "E24_02": _DOC_PICKUP_OVERRIDES,
     "F24_02": _DOC_PICKUP_OVERRIDES,
+    "F26_01": {
+        1: "左侧按钮 (亚由美办公室门)",
+        2: "左侧刷卡装置",
+        3: "深处按钮 (地下实验室门)",
+        4: "深处刷卡装置",
+        214: "公司地下实验室 (深处的门 · 拿超念石与宝玉)",
+        220: "亚由美办公室 (近处的门 · 密室死路)",
+    },
     "C18_01": {
         5: "工地工人 (右)",
         6: "工地工人 (中)",
@@ -478,6 +495,24 @@ ROOM_HOTSPOT_OVERRIDES: dict[str, dict[int, str]] = {
     "C24_04": {
         1: "女守卫",
     },
+    "D_A12_01": {
+        1: "石门",
+        2: "王冠铭牌",
+        4: "铭牌凹槽",
+    },
+    "D_B12_01": {
+        1: "石门",
+        2: "王冠铭牌",
+        4: "铭牌凹槽",
+    },
+    "D_A08_01": {
+        3: "铭牌",
+        4: "铭牌凹槽",
+    },
+    "D_B08_01": {
+        3: "铭牌",
+        4: "铭牌凹槽",
+    },
     "C24_06": {
         1: "香织",
     },
@@ -486,6 +521,23 @@ ROOM_HOTSPOT_OVERRIDES: dict[str, dict[int, str]] = {
     },
     "C36_03": {
         1: "丰富",
+    },
+    "C02_08": {
+        1: "亚由美的脸",
+        2: "亚由美湿漉漉的长发",
+        3: "亚由美的右手腕",
+        4: "亚由美的身体",
+        5: "水龙头",
+        6: "正在流出的水柱",
+        7: "浴缸里的温水",
+        10: "浴室",
+    },
+    "30_05": {
+        1: "枯井井口",
+        10: "井底 (闪光处)",
+    },
+    "32_01": {
+        10: "绳子",
     },
 }
 
@@ -498,6 +550,36 @@ def parse_route_key(mes_name: str) -> str:
     if m:
         return m.group(1)
     return ""
+
+
+CAVE_ROOM_NAMES: dict[str, str] = {
+    "00": "洞窟出口 (塌方处)",
+    "01": "洞窟入口",
+    "02": "洞窟通道 1",
+    "03": "洞窟通道 2",
+    "04": "洞窟通道 3",
+    "05": "洞窟通道 4",
+    "06": "第一岔路口",
+    "07": "左岔路通道",
+    "08": "左岔路尽头 (铭牌石室)",
+    "09": "右岔路通道",
+    "10": "第二岔路口",
+    "11": "第二岔路左侧通道",
+    "12": "深处大厅 (石门/铭牌处)",
+    "13": "遗迹通道",
+    "14": "右岔路尽头 (死胡同)",
+    "15": "石室 (铁剑处)",
+    "16": "地下石棺室",
+    "17": "地下深处 (出口/祭坛)",
+}
+
+DUNGEON_MOVE_DIRS: dict[int, str] = {
+    212: "向左走",
+    213: "向右走",
+    214: "向前进入",
+    215: "向后退",
+    216: "向前进",
+}
 
 
 def parse_script_identity(mes_name: str) -> tuple[str, str, str]:
@@ -518,7 +600,7 @@ def parse_script_identity(mes_name: str) -> tuple[str, str, str]:
     if m_sub:
         sub_label = {"A": "澪线(美月同行)", "B": "澪线(结城同行)", "C": "澪线(终章)"}[m_sub.group(1)]
         num = m_sub.group(2)
-        room = ROOM_NAMES.get(num, f"场景 {num}")
+        room = CAVE_ROOM_NAMES.get(num, f"洞窟区域 {num}")
         return "D", num, f"{sub_label} · {room}"
 
     m_a = re.match(r"^A_(\d{2})(?:_.*)?$", stem)
@@ -625,6 +707,14 @@ def translate_object_name(
         ov = ROOM_HOTSPOT_OVERRIDES[stem].get(hotspot_id)
         if ov:
             return ov
+
+    if verb_id == 14 and hotspot_id is not None:
+        if hotspot_id in DUNGEON_MOVE_DIRS:
+            return DUNGEON_MOVE_DIRS[hotspot_id]
+        if 217 <= hotspot_id <= 255:
+            room_num = f"{256 - hotspot_id:02d}"
+            if room_num in ROOM_NAMES:
+                return ROOM_NAMES[room_num]
 
     cleaned = raw_name.strip()
     generic_placeholders = {"そんな所", "んな所", "そこ", "ここ", "あそこ"}

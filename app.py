@@ -58,8 +58,11 @@ class YunoHintApp:
         self.current_state: GameState | None = None
         self.current_result: HintResult | None = None
         self.selected_step_idx: int = 0
+        self._scene_consumed_items: tuple[str, set[int]] = ("", set())
         self._photo_ref: tk.PhotoImage | None = None
         self._step_frames: list[tk.Widget] = []
+        self._puzzle_revealed: bool = False
+        self._puzzle_side: str = "L"  # "L" | "R"
 
         self._configure_window()
         self._build_ui()
@@ -311,6 +314,80 @@ class YunoHintApp:
         )
         self.warning_label.pack(fill=tk.X)
 
+        # 3.6 Spoiler-protected Collapsible Picross Answer Drawer (HIDDEN by default until user clicks)
+        self.puzzle_frame = tk.Frame(
+            self.root,
+            bg=BG_PANEL,
+            padx=6,
+            pady=4,
+            highlightbackground=ACCENT_BLUE,
+            highlightthickness=1,
+        )
+        puzzle_hdr = tk.Frame(self.puzzle_frame, bg=BG_PANEL)
+        puzzle_hdr.pack(fill=tk.X)
+        self.puzzle_toggle_btn = tk.Button(
+            puzzle_hdr,
+            text="🔒 查看石棺数织答案（点击展开，默认隐藏）",
+            command=self._toggle_puzzle_answer,
+            font=(FONT_FAMILY, 8, "bold"),
+            bg=BG_CARD,
+            fg=ACCENT_BLUE,
+            activebackground=BG_CARD_SEL,
+            activeforeground=FG_TEXT,
+            relief=tk.FLAT,
+            padx=8,
+            pady=2,
+            cursor="hand2",
+        )
+        self.puzzle_toggle_btn.pack(fill=tk.X)
+
+        self.puzzle_answer_box = tk.Frame(self.puzzle_frame, bg=BG_PANEL)
+        side_bar = tk.Frame(self.puzzle_answer_box, bg=BG_PANEL)
+        side_bar.pack(fill=tk.X, pady=(4, 2))
+        self.puzzle_btn_l = tk.Button(
+            side_bar,
+            text="左侧石板 (左)",
+            command=lambda: self._select_puzzle_side("L"),
+            font=(FONT_FAMILY, 8, "bold"),
+            bg=ACCENT_BLUE,
+            fg=BG_CANVAS,
+            relief=tk.FLAT,
+            padx=10,
+            pady=1,
+            cursor="hand2",
+        )
+        self.puzzle_btn_l.pack(side=tk.LEFT, padx=(0, 4))
+        self.puzzle_btn_r = tk.Button(
+            side_bar,
+            text="右侧石板 (右)",
+            command=lambda: self._select_puzzle_side("R"),
+            font=(FONT_FAMILY, 8, "bold"),
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            relief=tk.FLAT,
+            padx=10,
+            pady=1,
+            cursor="hand2",
+        )
+        self.puzzle_btn_r.pack(side=tk.LEFT)
+        tk.Label(
+            side_bar,
+            text="蓝格=按下，灰格=留空",
+            font=(FONT_FAMILY, 8),
+            fg=FG_MUTED,
+            bg=BG_PANEL,
+        ).pack(side=tk.RIGHT)
+
+        self.puzzle_canvas = tk.Canvas(
+            self.puzzle_answer_box,
+            width=276,
+            height=276,
+            bg=BG_CANVAS,
+            highlightthickness=1,
+            highlightbackground=BORDER_DIM,
+        )
+        self.puzzle_canvas.pack(pady=(2, 2))
+
         # 4. Scaled 384x216 Scene Preview Container (collapsible in Mini mode)
         self.preview_container = tk.Frame(
             self.root, bg=BG_CANVAS, highlightbackground=BORDER_DIM, highlightthickness=1
@@ -392,14 +469,10 @@ class YunoHintApp:
     def _apply_compact_layout(self, initial: bool = False) -> None:
         compact = self.compact_var.get()
         self.compact_btn.configure(text="展开" if compact else "迷你")
-        if compact:
+        if compact or initial:
             self.preview_container.pack_forget()
-            if not initial:
-                self.root.geometry(MINI_WIN_GEOM)
-        else:
-            self.preview_container.pack(before=self.list_container, padx=6, pady=3)
-            if not initial:
-                self.root.geometry(FULL_WIN_GEOM)
+        if not initial:
+            self.root.geometry(MINI_WIN_GEOM if compact else FULL_WIN_GEOM)
 
     def _choose_dir(self) -> None:
         chosen = filedialog.askdirectory(
@@ -441,9 +514,32 @@ class YunoHintApp:
         digest = state.digest()
         if not force and digest == self.last_digest:
             return
-        prev_mes = self.current_state.mes_name if self.current_state else ""
+        prev_state = self.current_state
+        prev_mes = prev_state.mes_name if prev_state else ""
         self.last_digest = digest
         self.current_state = state
+
+        cur_mes = state.mes_name.upper()
+        if (
+            prev_state is not None
+            and prev_state.mes_name.upper() == cur_mes
+            and prev_state.has_inventory
+            and state.has_inventory
+        ):
+            prev_set = set(prev_state.items)
+            cur_set = set(state.items)
+            tracked = (
+                set(self._scene_consumed_items[1])
+                if self._scene_consumed_items[0] == cur_mes
+                else set()
+            )
+            if cur_set < prev_set:
+                tracked.update(prev_set - cur_set)
+            elif cur_set - prev_set:
+                tracked.difference_update(cur_set)
+            self._scene_consumed_items = (cur_mes, tracked)
+        else:
+            self._scene_consumed_items = (cur_mes, set())
 
         if self.solver is None:
             self._init_solver()
@@ -456,7 +552,9 @@ class YunoHintApp:
                 status_kind="unknown",
             )
         else:
-            self.current_result = self.solver.solve(state)
+            self.current_result = self.solver.solve(
+                state, recently_consumed=self._scene_consumed_items[1]
+            )
 
         steps_len = len(self.current_result.steps)
         if state.mes_name != prev_mes:
@@ -548,7 +646,25 @@ class YunoHintApp:
         else:
             self.summary_label.configure(text=res.summary)
 
-        anchor_target = self.list_container if compact else self.preview_container
+        step: ActionStep | None = (
+            res.steps[self.selected_step_idx]
+            if (res.steps and 0 <= self.selected_step_idx < len(res.steps))
+            else None
+        )
+        show_preview = (
+            not compact
+            and mode != "light"
+            and step is not None
+            and bool(step.rects)
+            and bool(step.bg_name or res.default_bg)
+        )
+        if show_preview:
+            if self.preview_container.winfo_manager() != "pack":
+                self.preview_container.pack(before=self.list_container, padx=6, pady=3)
+        else:
+            if self.preview_container.winfo_manager() == "pack":
+                self.preview_container.pack_forget()
+        anchor_target = self.preview_container if show_preview else self.list_container
 
         if res.branch_alerts:
             a = res.branch_alerts[0]
@@ -612,6 +728,26 @@ class YunoHintApp:
             )
         else:
             self.warning_frame.pack_forget()
+
+        # Spoiler-protected Picross answer toggle (auto-hidden outside puzzle scenes, answer always hidden until clicked)
+        up_mes = (st.mes_name or "").upper()
+        is_picross_scene = (
+            not compact
+            and up_mes in ("CROSS.MES", "CROSMAIN.MES", "CROS_L.MES", "CROS_R.MES", "D_A16_01.MES", "D_C16_01.MES")
+            and self.solver is not None
+            and self.solver.get_picross_answers() is not None
+        )
+        if is_picross_scene:
+            if up_mes == "CROS_L.MES":
+                self._puzzle_side = "L"
+            elif up_mes == "CROS_R.MES":
+                self._puzzle_side = "R"
+            self.puzzle_frame.pack(before=anchor_target, fill=tk.X, padx=6, pady=(0, 3))
+            self._sync_puzzle_drawer()
+        else:
+            self._puzzle_revealed = False
+            self.puzzle_answer_box.pack_forget()
+            self.puzzle_frame.pack_forget()
 
         # Rebuild step cards cleanly
         for w in self._step_frames:
@@ -726,7 +862,7 @@ class YunoHintApp:
                 d_lbl.bind("<Button-1>", lambda _e, i=idx: self._select_step(i))
                 self._step_frames.append(card)
 
-        if not compact:
+        if show_preview:
             self._render_preview(force=force)
 
     def _select_step(self, idx: int) -> None:
@@ -896,6 +1032,75 @@ class YunoHintApp:
             fill="#ffffff",
             font=(FONT_FAMILY, 8, "bold"),
         )
+
+    def _toggle_puzzle_answer(self) -> None:
+        self._puzzle_revealed = not self._puzzle_revealed
+        self._sync_puzzle_drawer()
+
+    def _select_puzzle_side(self, side: str) -> None:
+        self._puzzle_side = "R" if side == "R" else "L"
+        self._sync_puzzle_drawer()
+
+    def _sync_puzzle_drawer(self) -> None:
+        if self._puzzle_revealed:
+            self.puzzle_toggle_btn.configure(
+                text="🔓 收起石棺数织答案", fg=ACCENT_YELLOW
+            )
+            if self.puzzle_answer_box.winfo_manager() != "pack":
+                self.puzzle_answer_box.pack(fill=tk.X)
+            self.puzzle_btn_l.configure(
+                bg=ACCENT_BLUE if self._puzzle_side == "L" else BG_CARD,
+                fg=BG_CANVAS if self._puzzle_side == "L" else FG_TEXT,
+            )
+            self.puzzle_btn_r.configure(
+                bg=ACCENT_BLUE if self._puzzle_side == "R" else BG_CARD,
+                fg=BG_CANVAS if self._puzzle_side == "R" else FG_TEXT,
+            )
+            self._draw_picross_grid()
+        else:
+            self.puzzle_toggle_btn.configure(
+                text="🔒 查看石棺数织答案（点击展开，默认隐藏）", fg=ACCENT_BLUE
+            )
+            if self.puzzle_answer_box.winfo_manager() == "pack":
+                self.puzzle_answer_box.pack_forget()
+
+    def _draw_picross_grid(self) -> None:
+        self.puzzle_canvas.delete("all")
+        if not self.solver:
+            return
+        ans = self.solver.get_picross_answers()
+        if not ans:
+            return
+        grid = ans[0] if self._puzzle_side == "L" else ans[1]
+        margin = 24
+        cell = 20
+        for c in range(12):
+            cx = margin + c * cell + cell // 2
+            self.puzzle_canvas.create_text(
+                cx, margin // 2, text=str(c + 1), fill=FG_MUTED, font=(FONT_FAMILY, 7)
+            )
+        for r in range(12):
+            cy = margin + r * cell + cell // 2
+            self.puzzle_canvas.create_text(
+                margin // 2, cy, text=str(r + 1), fill=FG_MUTED, font=(FONT_FAMILY, 7)
+            )
+            for c in range(12):
+                x1 = margin + c * cell
+                y1 = margin + r * cell
+                x2 = x1 + cell
+                y2 = y1 + cell
+                fill = ACCENT_BLUE if grid[r][c] else "#1e1e2e"
+                self.puzzle_canvas.create_rectangle(
+                    x1, y1, x2, y2, fill=fill, outline=BORDER_DIM, width=1
+                )
+        # Bold 4x4 guide lines for effortless visual counting
+        end = margin + 12 * cell
+        for k in (0, 4, 8, 12):
+            pos = margin + k * cell
+            w = 2 if k in (0, 12) else 1
+            col = ACCENT_YELLOW if k in (4, 8) else FG_MUTED
+            self.puzzle_canvas.create_line(pos, margin, pos, end, fill=col, width=w)
+            self.puzzle_canvas.create_line(margin, pos, end, pos, fill=col, width=w)
 
     def _on_close(self) -> None:
         if self._poll_job is not None:

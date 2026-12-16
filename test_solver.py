@@ -188,9 +188,17 @@ def test_e28_05_inventory_aware(solver: HintSolver, base_flags: bytes) -> None:
 
 
 def test_real_saves_robustness(solver: HintSolver) -> None:
+    checked = 0
     for fname in ("FLAG10", "FLAG12"):
-        raw = open(os.path.join(GAME_DIR, fname), "rb").read()
+        fpath = os.path.join(GAME_DIR, fname)
+        if not os.path.isfile(fpath):
+            continue
+        raw = open(fpath, "rb").read()
+        if len(raw) < 0x1080:
+            continue
         st = state_reader._parse_flag_blob(raw, "save_file", fname)
+        if not st.mes_name.endswith(".MES") or state_reader._is_non_gameplay_mes(st.mes_name):
+            continue
         t0 = time.time()
         res = solver.solve(st)
         elapsed = time.time() - t0
@@ -199,10 +207,16 @@ def test_real_saves_robustness(solver: HintSolver) -> None:
             f"{fname} produced empty hint"
         )
         print(f"[PASS] Test 4 ({fname} {st.mes_name}): {res.status_kind}, {len(res.steps)} steps in {elapsed:.3f}s")
+        checked += 1
+    if checked == 0:
+        print("[SKIP] Test 4 (real saves robustness): no gameplay FLAG10/FLAG12 save files found in GAME_DIR")
 
 
 def test_state_reader() -> None:
     st = state_reader.read_state(GAME_DIR)
+    if st.source == "none":
+        print("[SKIP] Test 5 (state_reader): no running game process or gameplay FLAG* save found in GAME_DIR")
+        return
     assert st.source in ("live_ram", "save_file"), f"Unexpected source: {st.source}"
     assert st.mes_name.endswith(".MES"), f"Unexpected mes_name: {st.mes_name}"
     assert len(st.flags) == 4096
@@ -435,7 +449,7 @@ def test_multi_event_route_classification(solver: HintSolver, base_flags: bytes)
     f_ef[0x283] = 1
     f_ef[0x288] = 0
     res_ef = solver.solve(
-        state_reader.GameState("live_ram", "RAM", "E04_01.MES", bytes(f_ef), items=(9, 4, 1), has_inventory=True)
+        state_reader.GameState("live_ram", "RAM", "E04_01.MES", bytes(f_ef), items=(4, 1), has_inventory=True)
     )
     by_mes_ef = {s.scene_mes: s for s in res_ef.steps}
     assert by_mes_ef["E18.MES"].tag_kind == "cross" and "香织线" in by_mes_ef["E18.MES"].tag
@@ -795,6 +809,463 @@ def test_room_dispatcher_active_branch_alerts(solver: HintSolver) -> None:
     print("[PASS] Test 18 (Room-dispatcher active-branch alert scoping C05/C08): OK")
 
 
+def test_auto_exit_scenes_and_consumed_item_guards(solver: HintSolver) -> None:
+    # 1. Live C02_08.MES partial progress: only F[0x37] (hid=6) missing -> 1 click on 正在流出的水柱
+    f1 = bytearray(4096)
+    for k in (0x32, 0x33, 0x34, 0x35, 0x38, 0x3B, 0x1C8, 0x313):
+        f1[k] = 1
+    res1 = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "C02_08.MES", bytes(f1), bg_name="0600AN.GP8", a6_name="0600.A6", items=(9, 4, 1, 2, 6), has_inventory=True
+        )
+    )
+    assert res1.status_kind == "in_scene" and len(res1.steps) == 1, f"Bad C02_08 partial result: {res1}"
+    assert res1.steps[0].hotspot_id == 6 and "正在流出的水柱" in res1.steps[0].title
+    assert res1.steps[0].bg_name == "0600.GP8" and (213, 207, 246, 243) in res1.steps[0].rects
+
+    # 2. Fresh C02_08.MES (all local flags 0) -> 5 clicks on {1, 2, 3, 6, 7}
+    f2 = bytearray(4096)
+    res2 = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "C02_08.MES", bytes(f2), bg_name="0600.GP8", a6_name="0600.A6", items=(9, 4, 1, 2, 6), has_inventory=True
+        )
+    )
+    assert res2.status_kind == "in_scene" and len(res2.steps) == 5, f"Bad fresh C02_08 result: {res2}"
+    assert {s.hotspot_id for s in res2.steps} == {1, 2, 3, 6, 7}
+
+    # 3. Closed-scene Stage 3 guard + active auto-exit cutscene status & event CG BG (0600.GP8, not parent 0540.GP8)
+    f3 = bytearray(f1)
+    f3[0x37] = 1
+    res3 = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "C02_08.MES", bytes(f3), bg_name="ITEM.GP8", a6_name="", items=(9, 4, 1, 2, 6), has_inventory=True
+        )
+    )
+    assert res3.status_kind == "cutscene", f"Expected cutscene for active C02_08 auto-exit, got: {res3}"
+    assert res3.default_bg == "0600.GP8", f"Expected 0600.GP8 for C02_08, got: {res3.default_bg}"
+
+    # 4. Mid-cutscene consumed item in C02_05.MES (both via recently_consumed and via live V[21]==0, V[8]==13)
+    f4 = bytearray(4096)
+    f4[50] = 5
+    res4a = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "C02_05.MES", bytes(f4), items=(9, 4, 1, 2), has_inventory=True
+        ),
+        recently_consumed={13},
+    )
+    assert res4a.status_kind == "cutscene" and "丰富的密会照片" in res4a.summary and res4a.item_warning == "", (
+        f"Expected cutscene for recently_consumed item 13, got: {res4a}"
+    )
+
+    vars_v = [0] * 28
+    vars_v[21] = 0
+    vars_v[8] = 13
+    res4b = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "C02_05.MES", bytes(f4), vars_v=tuple(vars_v), items=(9, 4, 1, 2), has_inventory=True
+        )
+    )
+    assert res4b.status_kind == "cutscene" and "丰富的密会照片" in res4b.summary and res4b.item_warning == "", (
+        f"Expected cutscene for live V[21]=0, V[8]=13, got: {res4b}"
+    )
+
+    # 5. Completed C36_03.MES (F[0x1bb]=1, F[0x313]=1) -> no missing item branch; C24_06.MES (F[0x313]=1) -> already_consumed (NOT same_route_later)
+    f5 = bytearray(4096)
+    f5[0x1BA] = 1
+    f5[0x1BB] = 1
+    f5[0x1C8] = 1
+    f5[0x313] = 1
+    assert solver.find_missing_item_branches("C36_03.MES", bytes(f5), {9, 4, 1, 2}) == []
+    res_c24_06 = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "C24_06.MES", bytes(f5), items=(9, 4, 1, 2), has_inventory=True
+        )
+    )
+    assert res_c24_06.item_warning_kind == "already_consumed", (
+        f"Expected already_consumed on C24_06 with F[0x313]=1, got {res_c24_06.item_warning_kind!r}: {res_c24_06.item_warning}"
+    )
+    print("[PASS] Test 19 (Auto-exit C02_08, closed-scene guard & consumed-item guards): OK")
+
+
+def test_common_route_non01_hubs_and_22_chain(solver: HintSolver) -> None:
+    # 1. 22.MES room chain starts at 0x30 (after init preamble) -> must parse >= 10 branches
+    chain22 = solver._get_room_chain("22.MES")
+    assert len(chain22) >= 10, f"Expected >=10 branches in 22.MES, got {len(chain22)}"
+
+    # 2. Common Route Day-2 live state at 02_02.MES -> must traverse 05_04.MES to 16_01.MES (F[0xd2]=1), NOT 33.MES / self 02.MES
+    f = bytearray(4096)
+    for k, v in {
+        0xB1: 1, 0xB2: 2, 0xB5: 1, 0xB7: 2, 0xB8: 1, 0xB9: 1, 0xBA: 1,
+        0xBB: 1, 0xBC: 1, 0xBD: 1, 0xC1: 1, 0xC2: 2, 0xC3: 1, 0xC5: 1,
+        0xC6: 1, 0xC8: 5, 0xCB: 1, 0xCC: 1, 0xCD: 1, 0xCE: 1, 0xD8: 1,
+        0xFE: 1, 0x102: 1, 0x105: 1, 0x106: 1, 0x107: 1, 0x25C: 1, 0x25D: 1,
+    }.items():
+        f[k] = v
+
+    res = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "02_02.MES", bytes(f), bg_name="H02.GP8", a6_name="H02_01.A6", items=(9, 4, 1, 2, 6, 17), has_inventory=True
+        )
+    )
+    assert res.status_kind == "prereq_chain", f"Expected prereq_chain at 02_02.MES, got {res}"
+    assert any(s.scene_mes == "16.MES" and "通往学校的坡道" in s.title for s in res.steps), f"Missing 16.MES nav: {res.steps}"
+    assert any(s.scene_mes == "16_01.MES" and s.hotspot_id == 3 and "楼梯" in s.title for s in res.steps), f"Missing 16_01 hid=3 step: {res.steps}"
+    assert all("緑" not in s.title for s in res.steps), f"Untranslated Japanese leaked: {res.steps}"
+    assert not any(s.scene_mes in ("33.MES", "02.MES") for s in res.steps), f"Stale 33/02 leaked: {res.steps}"
+    assert res.steps[-1].scene_mes in ("04.MES", "09.MES"), f"Unexpected target room: {res.steps[-1]}"
+
+    # 3. 33_02.MES door to 35.MES is a hub door transition, not a fake story jump
+    assert "35.MES" in solver.get_direct_move_rooms("33_02.MES", bytes(f))
+    assert solver._solve_scene_rules("33_02.MES", bytes(f), simulate_entry=True) == []
+    print("[PASS] Test 20 (Common Route non-_01 hubs 05_04/02_02/33_02 & 22.MES chain): OK")
+
+
+def test_loop_timer_and_stage4_fallback(solver: HintSolver) -> None:
+    # 1. Live 31_04.MES with F[0x126]=10 (2 turns remaining before 12) + optional 30_05 well clue + ⏳ alert
+    f = bytearray(4096)
+    for k, v in {0xBD: 1, 0x123: 1, 0x124: 1, 0x126: 10, 0x129: 1}.items():
+        f[k] = v
+    res = solver.solve(
+        state_reader.GameState(
+            "live_ram", "RAM", "31_04.MES", bytes(f), bg_name="H31.GP8", a6_name="H31_04.A6", items=(9, 4, 1, 2, 6, 17, 5), has_inventory=True
+        )
+    )
+    assert res.status_kind == "in_scene", f"Expected in_scene timer at 31_04.MES, got {res}"
+    assert "2 次" in res.steps[0].title and "等待时间推进" in res.steps[0].title, f"Bad timer step: {res.steps[0]}"
+    assert any("限时探索" in a.badge and "银色奖章" in a.guide_text and "剩余 2 次" in a.title for a in res.branch_alerts), (
+        f"Missing ⏳ timed-backyard alert: {res.branch_alerts}"
+    )
+    assert any(s.scene_mes == "30.MES" and "枯井" in s.title for s in res.steps[1:]), (
+        f"Expected optional 枯井 clue alongside timer: {res.steps}"
+    )
+
+    # 2. 32_01.MES guarded loop timer: active when F[0x123]=1, inactive when F[0x123]=0
+    f2 = bytearray(4096)
+    f2[0xBD] = 1
+    f2[0x121] = 1
+    f2[0x129] = 1
+    f2[0x123] = 1
+    f2[0x126] = 9
+    res_32_on = solver.solve(
+        state_reader.GameState("live_ram", "RAM", "32_01.MES", bytes(f2), items=(9, 4, 1), has_inventory=True)
+    )
+    assert res_32_on.status_kind == "in_scene" and "3 次" in res_32_on.steps[0].title, f"Bad 32_01 timer: {res_32_on}"
+
+    f2[0x123] = 0
+    res_32_off = solver.solve(
+        state_reader.GameState("live_ram", "RAM", "32_01.MES", bytes(f2), items=(9, 4, 1), has_inventory=True)
+    )
+    assert not (res_32_off.steps and "等待时间推进" in res_32_off.steps[0].title), (
+        f"Guarded 32_01 timer should not fire when F[0x123]=0: {res_32_off}"
+    )
+
+    # 3. D29_01.MES Mio-route backyard timer (F[0x126]=11 -> 1 turn left)
+    f3 = bytearray(4096)
+    f3[0x126] = 11
+    res_d29 = solver.solve(
+        state_reader.GameState("live_ram", "RAM", "D29_01.MES", bytes(f3), items=(9, 4), has_inventory=True)
+    )
+    assert res_d29.status_kind == "in_scene" and "1 次" in res_d29.steps[0].title, f"Bad D29_01 timer: {res_d29}"
+    print("[PASS] Test 21 (Loop-timer 31_04/32_01/D29_01, ⏳ alert & Stage 4 clues): OK")
+
+
+def test_move_gate_dnf_and_no_false_exhausted(solver: HintSolver) -> None:
+    """Test 22: Move rules with V[21]/V[13] terms expose flag gates; 24_02 must route to 21.MES (Ryuuzouji)."""
+    from state_reader import GameState
+
+    # DNF must ignore register terms when asked
+    r = next(x for x in solver._get_scene_rules("21_01.MES") if x.offset == 0x32B9)
+    assert ai5_engine.extract_flag_dnf_bounds(r.expr) == []
+    assert ai5_engine.extract_flag_dnf_bounds(r.expr, ignore_non_flag=True) == [[(0x139, "==", 1)]]
+
+    # Move gate in 21_01 -> 25.MES must count as an external unlock of room 25
+    assert "25" in solver._get_external_unlock_map("").get(0x139, set())
+
+    live_on = [0x5A, 0x5C, 0x5F, 0x65, 0x68, 0x69, 0x6E, 0x70, 0x71, 0xB1, 0xB5, 0xB8, 0xB9, 0xBA,
+               0xBB, 0xBC, 0xBD, 0xC1, 0xC3, 0xC4, 0xC5, 0xC6, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF, 0xD0,
+               0xD2, 0xD3, 0xD4, 0xD6, 0xD7, 0xD8, 0xD9, 0xDB, 0xDC, 0xDD, 0xDE, 0xE3, 0xE4, 0xE5,
+               0xE7, 0xE8, 0xE9, 0xEB, 0xEE, 0xF1, 0xF2, 0xF3, 0xF4, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB,
+               0xFC, 0xFE, 0x102, 0x105, 0x107, 0x109, 0x10A, 0x10C, 0x10F, 0x110, 0x111, 0x112,
+               0x113, 0x114, 0x115, 0x116, 0x118, 0x119, 0x11A, 0x11C, 0x11D, 0x11E, 0x11F, 0x121,
+               0x123, 0x124, 0x125, 0x127, 0x129, 0x12A, 0x12C, 0x12D, 0x12E, 0x130, 0x131, 0x132,
+               0x133, 0x134, 0x135, 0x136, 0x138, 0x140, 0x142]
+    f = bytearray(8192)
+    for k in live_on:
+        f[k] = 1
+    for k, v in ((0x72, 3), (0xB2, 2), (0xB7, 2), (0xC2, 2), (0xC8, 5), (0x10B, 2), (0x126, 12)):
+        f[k] = v
+
+    def run(mes: str, extra: dict[int, int]):
+        ff = bytearray(f)
+        for k, v in extra.items():
+            ff[k] = v
+        st = GameState(source="save_file", source_label="t", mes_name=mes, flags=bytes(ff),
+                       vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+                       items=(9, 4, 1, 2, 6, 17, 5, 10), has_inventory=True)
+        return solver.solve(st)
+
+    res = run("24_02.MES", {})
+    assert "探索完毕" not in res.summary, res.summary
+    assert res.steps and "21.MES" in res.steps[0].debug_info, (res.summary, [s.debug_info for s in res.steps])
+
+    res2 = run("21_01.MES", {0x139: 1})
+    assert res2.steps and "咖啡" in res2.steps[0].title, (res2.summary, [s.title for s in res2.steps])
+    print("[PASS] Test 22 (Move-gate DNF + destination unlock + no false 'exhausted'): 24_02 -> 中央街 -> 咖啡店 OK")
+
+
+def test_blocked_move_writers_flavor_filter_and_click_counts(solver: HintSolver) -> None:
+    """Test 23: Blocked Move route-flag writers (16_01 -> 01.MES), self-cycling flavor filter (08_01 F[0xc4]), item pickup clues & click counts."""
+    from state_reader import GameState
+
+    live_on = [
+        0x5A, 0x5C, 0x5F, 0x65, 0x67, 0x68, 0x69, 0x6E, 0x70, 0x71, 0x73,
+        0xB1, 0xB5, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xC1, 0xC3, 0xC5, 0xC6,
+        0xCB, 0xCC, 0xCD, 0xCE, 0xCF, 0xD0, 0xD2, 0xD3, 0xD4, 0xD6, 0xD7, 0xD8,
+        0xD9, 0xDB, 0xDC, 0xDD, 0xDE, 0xE3, 0xE4, 0xE7, 0xE8, 0xE9, 0xEB, 0xEE,
+        0xF1, 0xF2, 0xF3, 0xF4, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFE, 0x102,
+        0x105, 0x107, 0x109, 0x10A, 0x10C, 0x10F, 0x110, 0x111, 0x112, 0x113,
+        0x114, 0x115, 0x118, 0x119, 0x11A, 0x12D,
+    ]
+    f = bytearray(8192)
+    for k in live_on:
+        f[k] = 1
+    for k, v in ((0x72, 3), (0xB2, 2), (0xB7, 2), (0xC2, 2), (0xC8, 5), (0x10B, 2)):
+        f[k] = v
+
+    # 1. At 08_01.MES (F[0x115]=1, F[0x116]=0): must route to 16_01.MES Move -> 龙藏寺宅中庭, then 主角房间 (01.MES @092c)
+    st08 = GameState(
+        source="save_file", source_label="t23", mes_name="08_01.MES", flags=bytes(f),
+        bg_name="H08.GP8", a6_name="H08_01.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 5, 10), has_inventory=True,
+    )
+    res08 = solver.solve(st08)
+    assert res08.status_kind == "prereq_chain", (res08.status_kind, res08.summary)
+    assert any("16_01.MES" in s.debug_info and "龙藏寺" in s.title and s.rects for s in res08.steps), [
+        (s.title, s.debug_info, s.rects) for s in res08.steps
+    ]
+    assert any("01.MES @092c" in s.debug_info for s in res08.steps), [s.debug_info for s in res08.steps]
+    assert "0xc4" not in " ".join(s.debug_info for s in res08.steps), "Must not suggest self-cycling F[0xc4]"
+
+    # 2. Self-cycling flavor flag F[0xc4] must never appear in _find_reachable_unexplored_clues
+    clues08 = solver._find_reachable_unexplored_clues(
+        "08_01.MES", "", bytes(f), {"08_01.MES": []}, set(st08.items), pref_bg="H08.GP8", pref_a6="H08_01.A6"
+    )
+    assert not any("0xc4" in c.debug_info for c in clues08), [c.debug_info for c in clues08]
+
+    # 3. 32_01.MES with F[0x125]=1, F[0x128]=1 (F[0x73]=0, no rope): must show clickable grab-rope step & progress alert
+    f32 = bytearray(f)
+    f32[0x73] = 0
+    for k, v in ((0x116, 1), (0x11C, 1), (0x11E, 1), (0x11F, 1), (0x121, 1), (0x123, 1), (0x125, 1), (0x128, 1), (0x129, 1), (0x126, 7)):
+        f32[k] = v
+    st32 = GameState(
+        source="save_file", source_label="t23_32", mes_name="32_01.MES", flags=bytes(f32),
+        bg_name="H32.GP8", a6_name="H32_01B.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 5), has_inventory=True,
+    )
+    res32 = solver.solve(st32)
+    assert any("绳子" in s.title and s.rects for s in res32.steps), [(s.title, s.rects) for s in res32.steps]
+    assert any("宝玉" in a.guide_text and "绳子" in a.guide_text for a in res32.branch_alerts)
+
+    # 4. 31_04.MES fresh (F[0x129]=0, F[0x126]=0): must NOT emit bogus self-room 30.MES -> 30.MES prereq chain
+    f31 = bytearray(f32)
+    f31[0x125] = 0
+    f31[0x128] = 0
+    f31[0x129] = 0
+    f31[0x126] = 0
+    st31 = GameState(
+        source="save_file", source_label="t23_31", mes_name="31_04.MES", flags=bytes(f31),
+        bg_name="H31.GP8", a6_name="H31_04.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 5), has_inventory=True,
+    )
+    res31 = solver.solve(st31)
+    assert res31.status_kind == "in_scene" and "0/12" in res31.summary, (res31.status_kind, res31.summary)
+
+    print("[PASS] Test 23 (Blocked Move writers, flavor filter, rope pickup clue & click counts): OK")
+
+
+def test_cross_to_common_alerts_and_shadowed_item_pickups(solver: HintSolver) -> None:
+    """Test 24: Cross-route alerts into Common Route (C05->05, C08->08_04) & shadowed item pickup guard (C24_01 F[0x1d5]==1)."""
+    from state_reader import GameState
+
+    # 1. C04_01 with F[0x164]=1, F[0x67]=1 -> C05.MES jumps to 05.MES (Common Route convergence!)
+    f_c05 = bytearray(8192)
+    f_c05[0xC1] = 2
+    f_c05[0x164] = 1
+    f_c05[0x67] = 1
+    st_c04 = GameState(
+        source="save_file", source_label="t24_c04", mes_name="C04_01.MES", flags=bytes(f_c05),
+        vars_v=tuple([0] * 28), sysvars=tuple([0] * 64), items=(1, 2), has_inventory=True,
+    )
+    res_c04 = solver.solve(st_c04)
+    assert any("跨线提示" in a.badge and "学校前" in a.title and "共通" in a.title for a in res_c04.branch_alerts), [
+        (a.badge, a.title) for a in res_c04.branch_alerts
+    ]
+
+    # 2. C07_01 with F[0x177]=1, F[0x67]=1 -> C08.MES jumps to 08_04.MES (Common Route convergence!)
+    f_c08 = bytearray(8192)
+    f_c08[0xC1] = 2
+    f_c08[0x177] = 1
+    f_c08[0x67] = 1
+    st_c07 = GameState(
+        source="save_file", source_label="t24_c07", mes_name="C07_01.MES", flags=bytes(f_c08),
+        vars_v=tuple([0] * 28), sysvars=tuple([0] * 64), items=(1, 2), has_inventory=True,
+    )
+    res_c07 = solver.solve(st_c07)
+    assert any("跨线提示" in a.badge and "历史研究室" in a.title and "共通" in a.title for a in res_c07.branch_alerts), [
+        (a.badge, a.title) for a in res_c07.branch_alerts
+    ]
+
+    # 3. C24_01 shadowed pickup guard: F[0x1d5]==1 shadows @7ffd -> must NOT claim Page 20 Document is obtainable now
+    f_c24 = bytearray(8192)
+    f_c24[0xC1] = 2
+    f_c24[0x169] = 1
+    f_c24[0x1D5] = 1
+    assert not solver.is_item_pickup_active("C24_01.MES", 11, bytes(f_c24), {1, 2})
+    f_c24[0x1D5] = 0
+    assert solver.is_item_pickup_active("C24_01.MES", 11, bytes(f_c24), {1, 2})
+
+    print("[PASS] Test 24 (Cross-route -> Common alerts C05/C08 & shadowed item pickup guard): OK")
+
+
+def test_stage3c_in_scene_a6_swap_prereq(solver: HintSolver) -> None:
+    """Test 25: Stage 3c resolves unmet A6-swap/story-jump rules inside reachable scenes (D05_01 -> D06 -> D22_04)."""
+    from state_reader import GameState
+
+    f = bytearray(8192)
+    f[0xBF] = 1
+    f[0x226] = 1
+    f[0x227] = 1
+    f[0x228] = 1  # Needs > 1 (i.e. >= 2) via entering D06/D07/D08/D09/D10
+    f[0x229] = 4  # Already > 1
+    f[0x254] = 1
+    f[0x255] = 1
+    f[0x256] = 1
+    st = GameState(
+        source="save_file", source_label="t25", mes_name="D05_01.MES", flags=bytes(f),
+        bg_name="H05_2.GP8", a6_name="H05_02.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(1, 2, 3, 4, 5, 6, 9, 17), has_inventory=True,
+    )
+    res = solver.solve(st)
+    assert res.status_kind == "prereq_chain", (res.status_kind, res.summary)
+    assert any("D06.MES" in s.debug_info for s in res.steps), [s.debug_info for s in res.steps]
+    assert any("D22_04.MES rule @200b" in s.debug_info for s in res.steps), [s.debug_info for s in res.steps]
+
+    # Once F[0x228] == 2, must immediately guide to D22.MES (三角山山麓) -> D22_05.MES
+    f[0x228] = 2
+    st2 = GameState(
+        source="save_file", source_label="t25_2", mes_name="D05_01.MES", flags=bytes(f),
+        bg_name="H05_2.GP8", a6_name="H05_02.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(1, 2, 3, 4, 5, 6, 9, 17), has_inventory=True,
+    )
+    res2 = solver.solve(st2)
+    assert res2.status_kind == "go_room" and "三角山" in res2.summary, (res2.status_kind, res2.summary)
+    print("[PASS] Test 25 (Stage 3c unmet in-scene A6-swap/story-jump prereq D05_01 -> D06 -> D22_04): OK")
+
+
+def test_cave_dungeon_names_a6_door_gating_and_directions(solver: HintSolver) -> None:
+    """Test 26: Cave dungeon names (D_A*/D_B*/D_C*), A6-gated closed stone door (D_A12->D_A15), and turn-by-turn directions."""
+    from state_reader import GameState
+
+    f = bytearray(8192)
+    for k in (0xBF, 0x22A, 0x22B, 0x22D, 0x22E, 0x22F, 0x230, 0x232, 0x257):
+        f[k] = 1
+    # Stone door F[0x248] == 0 (closed!): D_A15 must NOT be reachable yet
+    st = GameState(
+        source="save_file", source_label="t26", mes_name="D_A02_01.MES", flags=bytes(f),
+        bg_name="0800.GP8", a6_name="0800.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(1, 2, 3, 4, 5, 6, 9, 17), has_inventory=True,
+    )
+    r_rooms, _ = solver._build_reachable_world("D_A02_01.MES", bytes(f))
+    assert "D_A12.MES" in r_rooms
+    assert "D_A15.MES" not in r_rooms, "Closed stone door D_A12->D_A15 must not be traversed when F[0x248]==0"
+
+    res = solver.solve(st)
+    assert "客厅" not in res.scene_label and "洞窟" in res.scene_label, res.scene_label
+    assert res.status_kind == "go_room" and "深处大厅" in res.summary, (res.status_kind, res.summary)
+    assert "前进 × 4 → 右转 → 前进 → 左转 → 前进" in res.steps[0].detail, res.steps[0].detail
+    assert "神奈房间" not in res.steps[0].detail and "亚由美房间" not in res.steps[0].detail
+    assert "石门" in res.steps[1].title, res.steps[1].title
+
+    # Once F[0x248] == 1 (stone door opened via medal puzzle): D_A15 becomes reachable!
+    f[0x248] = 1
+    r_rooms_open, _ = solver._build_reachable_world("D_A02_01.MES", bytes(f))
+    assert "D_A15.MES" in r_rooms_open, "D_A15 should open once F[0x248]==1"
+    print("[PASS] Test 26 (Cave names, A6-gated closed stone door & turn-by-turn directions): OK")
+
+
+def test_or_hotspot_constraints_and_cave_medal_puzzle(solver: HintSolver) -> None:
+    """Test 27: extract_expr_constraints handles (V[13]==4 || V[13]==5) without losing V[8]/F[], and cave medal puzzle alert works."""
+    from state_reader import GameState
+
+    # 1. D_A12_01 @43ca must extract verb=0, hid=4, item=14, F[0x241]==1
+    r = next(x for x in solver._get_scene_rules("D_A12_01.MES") if x.offset == 0x43CA)
+    assert r.verb_id == 0 and r.hotspot_id == 4 and r.item_id == 14, (r.verb_id, r.hotspot_id, r.item_id)
+
+    # 2. D_A08_01 @3c0a must extract verb=0, hid=4, item=15
+    r8 = next(x for x in solver._get_scene_rules("D_A08_01.MES") if x.offset == 0x3C0A)
+    assert r8.verb_id == 0 and r8.hotspot_id == 4 and r8.item_id == 15, (r8.verb_id, r8.hotspot_id, r8.item_id)
+
+    # 3. D_A12_02 with both medals held (14, 15) must show live 洞窟石门机关 puzzle guide
+    f = bytearray(8192)
+    f[0xBF] = 1
+    f[0x243] = 1
+    f[0x245] = 1
+    st = GameState(
+        source="save_file", source_label="t27", mes_name="D_A12_02.MES", flags=bytes(f),
+        vars_v=tuple([0] * 28), sysvars=tuple([0] * 64), items=(1, 14, 15), has_inventory=True,
+    )
+    res = solver.solve(st)
+    assert any("石门机关" in a.badge and "白色奖章" in a.guide_text and "黑色奖章" in a.guide_text for a in res.branch_alerts), [
+        (a.badge, a.title) for a in res.branch_alerts
+    ]
+    print("[PASS] Test 27 (OR-hotspot constraint extraction & cave double-medal puzzle guide): OK")
+
+
+def test_picross_answers_and_hidden_gui_drawer(solver: HintSolver) -> None:
+    """Test 28: Extract exact 12x12 Picross answers from CROSMAIN.MES & verify GUI drawer is hidden by default."""
+    from state_reader import GameState
+
+    ans = solver.get_picross_answers()
+    assert ans is not None and len(ans) == 2
+    left_g, right_g = ans
+    assert len(left_g) == 12 and all(len(row) == 12 for row in left_g)
+    assert len(right_g) == 12 and all(len(row) == 12 for row in right_g)
+    # Right plate is vertical mirror of Left plate
+    assert right_g == list(reversed(left_g))
+    assert sum(sum(r) for r in left_g) == 54 and sum(sum(r) for r in right_g) == 54
+
+    # Alert exists and does NOT directly print the grid
+    f = bytearray(8192)
+    st_cross = GameState(
+        source="save_file", source_label="t28", mes_name="CROSS.MES", flags=bytes(f),
+        bg_name="CROSS.GP8", a6_name="0850.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(16,), has_inventory=True,
+    )
+    res = solver.solve(st_cross)
+    assert any("数织" in a.badge and "■" not in a.guide_text for a in res.branch_alerts), res.branch_alerts
+
+    # GUI smoke: toggle button visible in CROSS.MES, answer box HIDDEN until clicked!
+    root = tk.Tk()
+    root.withdraw()
+    app = YunoHintApp(root, poll_ms=60000)
+    app.compact_var.set(False)
+    app.spoiler_mode.set("guide")
+    app.current_state = st_cross
+    app.current_result = res
+    app._render_result(force=True)
+    root.update_idletasks()
+    assert app.puzzle_frame.winfo_manager() == "pack", "Toggle frame should be shown in CROSS.MES"
+    assert app.puzzle_answer_box.winfo_manager() == "", "Answer box MUST remain hidden by default!"
+    app._toggle_puzzle_answer()
+    root.update_idletasks()
+    assert app.puzzle_answer_box.winfo_manager() == "pack", "Answer box should appear after clicking toggle"
+    app._toggle_puzzle_answer()
+    root.update_idletasks()
+    assert app.puzzle_answer_box.winfo_manager() == "", "Answer box should hide again after second click"
+    app._on_close()
+    print("[PASS] Test 28 (12x12 Picross answers extraction & spoiler-protected hidden GUI drawer): OK")
+
+
 def test_gui_smoke(solver: HintSolver, base_flags: bytes) -> None:
     root = tk.Tk()
     app = YunoHintApp(root, poll_ms=5000)
@@ -820,9 +1291,309 @@ def test_gui_smoke(solver: HintSolver, base_flags: bytes) -> None:
     if app.current_result and len(app.current_result.steps) > 1:
         app._select_step(1)
         root.update()
+
+    # Verify preview auto-hides when there is no clickable hotspot (cutscene), and shows when click rects exist
+    f_cut = bytearray(4096)
+    for k in (0x32, 0x33, 0x34, 0x37, 0x38):
+        f_cut[k] = 1
+    app.current_state = state_reader.GameState(
+        "live_ram", "RAM", "C02_08.MES", bytes(f_cut), bg_name="ITEM.GP8", items=(9, 4, 1, 2, 6), has_inventory=True
+    )
+    app.current_result = solver.solve(app.current_state)
+    app.selected_step_idx = 0
+    app._render_result(force=True)
+    root.update()
+    assert app.preview_container.winfo_manager() == "", "Preview should hide when no click target exists"
+
+    app.compact_var.set(False)
+    app.spoiler_mode.set("guide")
+    f_click = bytearray(f_cut)
+    f_click[0x37] = 0
+    app.current_state = state_reader.GameState(
+        "live_ram", "RAM", "C02_08.MES", bytes(f_click), bg_name="0600AN.GP8", a6_name="0600.A6", items=(9, 4, 1, 2, 6), has_inventory=True
+    )
+    app.current_result = solver.solve(app.current_state)
+    app.selected_step_idx = 0
+    app._render_result(force=True)
+    root.update()
+    assert app.preview_container.winfo_manager() == "pack", "Preview should show when click target rects exist"
+    app.compact_var.set(orig_compact)
+
     root.after(200, app._on_close)
     root.mainloop()
-    print("[PASS] Test 6 (GUI smoke test): 384x216 PhotoImage + branch panel + mini mode OK")
+    print("[PASS] Test 6 (GUI smoke test): 384x216 PhotoImage + branch panel + auto-hide preview + mini mode OK")
+
+
+def test_non01_hub_cosmetic_write_expansion_and_relaxed_active_guard(solver: HintSolver) -> None:
+    """Test 29: Non-_01 hub (05.MES->05_04.MES) with cosmetic self-room write (F[0x119]=1) must still expand BFS; relaxed fallback must not hallucinate inactive variants like 01_01G.MES."""
+    from state_reader import GameState
+
+    f = bytearray(8192)
+    for k in (
+        0xB1, 0xB2, 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xC1, 0xC3, 0xC5, 0xC6,
+        0xCB, 0xCC, 0xCD, 0xCE, 0xCF, 0xD0, 0xD2, 0xD3, 0xD6, 0xD7, 0xD8, 0xD9,
+        0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xE3, 0xE4, 0xE7, 0xE8, 0xEB, 0xEC, 0xEE,
+        0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xFA, 0xFC, 0xFD, 0xFF, 0x100, 0x102, 0x103,
+        0x104, 0x105, 0x106, 0x107, 0x109, 0x10C, 0x10F, 0x110, 0x111, 0x112, 0x113,
+        0x114, 0x115, 0x118, 0x12D,
+    ):
+        f[k] = 1
+    f[0xB7] = 2
+    f[0xC2] = 2
+    f[0xD4] = 2
+    # F[0x119] == 0: 05.MES @1025 writes cosmetic F[0x119]=1 and lands in navigable hub 05_04.MES
+    r_rooms, _ = solver._build_reachable_world("07_01.MES", bytes(f))
+    assert "04.MES" in r_rooms and "16.MES" in r_rooms, f"05_04.MES failed to expand BFS: {sorted(r_rooms.keys())}"
+
+    st = GameState(
+        source="save_file", source_label="t29_07", mes_name="07_01.MES", flags=bytes(f),
+        bg_name="H07.GP8", a6_name="H07_01.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 13, 16, 3, 5), has_inventory=True,
+    )
+    res = solver.solve(st)
+    assert res.status_kind == "go_room" and "自宅前" in res.summary, (res.status_kind, res.summary)
+    assert all("01_01G.MES" not in s.scene_mes for s in res.steps)
+
+    # After arriving at 04_01.MES (F[0x119]=1, F[0x11a]=1), must guide to 16_01.MES -> 01.MES @092c
+    f[0x119] = 1
+    f[0x11A] = 1
+    st2 = GameState(
+        source="save_file", source_label="t29_04", mes_name="04_01.MES", flags=bytes(f),
+        bg_name="H04.GP8", a6_name="H04_01.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 13, 16, 3, 5), has_inventory=True,
+    )
+    res2 = solver.solve(st2)
+    assert res2.status_kind == "prereq_chain" and any("16_01.MES" in s.scene_mes for s in res2.steps), (
+        res2.status_kind, res2.summary, [s.scene_mes for s in res2.steps]
+    )
+    print("[PASS] Test 29 (Non-_01 hub cosmetic write BFS expansion & relaxed inactive variant guard): OK")
+
+
+def test_two_hop_move_external_unlock_chain(solver: HintSolver) -> None:
+    """Test 30: 2-hop Move external-unlock chain (05_05.MES F[0x14a]=1 -> 16_03.MES F[0x14b]=1 -> 29.MES)."""
+    from state_reader import GameState
+
+    f = bytearray(8192)
+    for k in (
+        0xBD, 0xC1, 0x143, 0x144, 0x145, 0x147, 0x148, 0x149,
+    ):
+        f[k] = 1
+
+    # Step 1: 05_05.MES (F[0x14a]==0) -> Stage 3c catches 16_03 @16a2 needing F[0x14a]=1 written by 05_05 @13e2
+    st1 = GameState(
+        source="save_file", source_label="t30_1", mes_name="05_05.MES", flags=bytes(f),
+        bg_name="H05_2.GP8", a6_name="H05_02.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 13, 16, 3, 5), has_inventory=True,
+    )
+    res1 = solver.solve(st1)
+    assert res1.status_kind == "prereq_chain", (res1.status_kind, res1.summary)
+    assert any("05_05.MES @13e2" in s.debug_info for s in res1.steps), [s.debug_info for s in res1.steps]
+
+    # Step 2: 16_03.MES (F[0x14a]==1, F[0x14b]==0) -> Stage 3b guides Move -> 29.MES (@16a2 sets F[0x14b]=1)
+    f[0x14A] = 1
+    st2 = GameState(
+        source="save_file", source_label="t30_2", mes_name="16_03.MES", flags=bytes(f),
+        bg_name="H16.GP8", a6_name="H16_01.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 13, 16, 3, 5), has_inventory=True,
+    )
+    res2 = solver.solve(st2)
+    assert res2.status_kind == "prereq_chain", (res2.status_kind, res2.summary)
+    assert any("16_03.MES @16a2" in s.debug_info for s in res2.steps), [s.debug_info for s in res2.steps]
+
+    # Step 3: 16_03.MES (F[0x14a]==1, F[0x14b]==1) -> Stage 2 guides directly to 29.MES
+    f[0x14B] = 1
+    st3 = GameState(
+        source="save_file", source_label="t30_3", mes_name="16_03.MES", flags=bytes(f),
+        bg_name="H16.GP8", a6_name="H16_01.A6", vars_v=tuple([0] * 28), sysvars=tuple([0] * 64),
+        items=(9, 4, 1, 2, 6, 17, 13, 16, 3, 5), has_inventory=True,
+    )
+    res3 = solver.solve(st3)
+    assert res3.status_kind == "go_room" and "29.MES" in res3.steps[0].debug_info, (res3.status_kind, res3.summary)
+    print("[PASS] Test 30 (2-hop Move external-unlock chain 05_05 -> 16_03 -> 29.MES): OK")
+
+
+def test_kanna_entry_and_hidden_jewel_alerts(solver: HintSolver) -> None:
+    """Test 31: 10_05 Kanna route entry alert (when F[0xbd]==1!), Jewel #3/#4/#6/#7 alerts, and D_B12_02 disc warning."""
+    from state_reader import GameState
+
+    # 1. 10_05.MES with F[0xbd]==1, F[0xc0]==0 -> MUST show Kanna split alert instructing to use 学生手册!
+    f10 = bytearray(8192)
+    f10[0xBD] = 1
+    f10[0xCC] = 1
+    f10[0xCD] = 1
+    f10[0x25C] = 1
+    st10 = GameState("live_ram", "t31", "10_05.MES", bytes(f10), items=(4, 9), has_inventory=True)
+    res10 = solver.solve(st10)
+    assert any("神奈线" in a.title and "学生手册" in a.guide_text and "❌" in a.guide_text for a in res10.branch_alerts), res10.branch_alerts
+
+    # Once F[0xc0]==1 -> flips to ✅ 已归还【学生手册】
+    f10[0xC0] = 1
+    st10_ok = GameState("live_ram", "t31", "10_05.MES", bytes(f10), items=(9,), has_inventory=True)
+    res10_ok = solver.solve(st10_ok)
+    assert any("神奈线" in a.title and "✅" in a.guide_text for a in res10_ok.branch_alerts), res10_ok.branch_alerts
+
+    # 2. 01_01C.MES with F[0x0d]==0 -> Jewel #4 "不读文件" alert; disappears once F[0x0d]==1
+    f01 = bytearray(8192)
+    res01c = solver.solve(GameState("live_ram", "t31", "01_01C.MES", bytes(f01), items=(1,), has_inventory=True))
+    assert any("不读文件" in a.guide_text and "宝玉" in a.title for a in res01c.branch_alerts), res01c.branch_alerts
+    f01[0x0D] = 1
+    res01c_got = solver.solve(GameState("live_ram", "t31", "01_01C.MES", bytes(f01), items=(1,), has_inventory=True))
+    assert not any("不读文件" in a.guide_text for a in res01c_got.branch_alerts)
+
+    # 3. D_B12_02.MES with F[0x0f]==0 and holding Stone Disc (7) -> BOTH Jewel #6 alert AND disc pitfall warning!
+    fdb = bytearray(8192)
+    fdb[0xBF] = 1
+    res_db = solver.solve(GameState("live_ram", "t31", "D_B12_02.MES", bytes(fdb), items=(7, 14), has_inventory=True))
+    assert any("结城线石门" in a.title and "宝玉" in a.title for a in res_db.branch_alerts), res_db.branch_alerts
+    assert any("切勿在此使用【圆盘】" in a.title for a in res_db.branch_alerts), res_db.branch_alerts
+
+    # 4. D_A12_02.MES with holding Stone Disc (7) -> hidden channel alert; D_A17_06 -> dead-end + disc reminder
+    res_da = solver.solve(GameState("live_ram", "t31", "D_A12_02.MES", bytes(fdb), items=(7, 8), has_inventory=True))
+    assert any("隐藏真结局" in a.title and "圆盘" in a.guide_text for a in res_da.branch_alerts), res_da.branch_alerts
+    res_d17 = solver.solve(GameState("live_ram", "t31", "D_A17_06.MES", bytes(fdb), items=(8,), has_inventory=True))
+    assert any("死局" in a.guide_text and "圆盘" in a.guide_text for a in res_d17.branch_alerts), res_d17.branch_alerts
+
+    # 5. A34_01.MES (Jewel #3) & E05_01.MES (E<->F split) & F37_01.MES (Jewel #7)
+    res_a34 = solver.solve(GameState("live_ram", "t31", "A34_01.MES", bytearray(8192), items=(20,), has_inventory=True))
+    assert any("摆钟" in a.guide_text and "宝玉" in a.title for a in res_a34.branch_alerts), res_a34.branch_alerts
+    fe = bytearray(8192); fe[0x283] = 1
+    res_e05 = solver.solve(GameState("live_ram", "t31", "E05_01.MES", bytes(fe), items=(1,), has_inventory=True))
+    assert any("香织线" in a.title and "海岸" in a.guide_text for a in res_e05.branch_alerts), res_e05.branch_alerts
+    res_f37 = solver.solve(GameState("live_ram", "t31", "F37_01.MES", bytearray(8192), items=(2, 17), has_inventory=True))
+    assert any("地下实验室" in a.title and "香织线【宝玉】" in a.guide_text for a in res_f37.branch_alerts), res_f37.branch_alerts
+
+    print("[PASS] Test 31 (10_05 Kanna entry, Jewel #3/#4/#6/#7 alerts, D_B12_02 disc warning, E05_01 split): OK")
+
+
+def test_inventory_gated_room_branch_and_stage25_door_unlock(solver: HintSolver) -> None:
+    """Test 32: F03.MES C0[10]==9 (木刀) branch resolution suppresses false F03_01B event; Stage 2.5 solves door exits (F23_04 -> F15.MES)."""
+    from state_reader import GameState
+
+    f = bytearray(8192)
+    for k in (
+        0x270, 0x271, 0x275, 0x276, 0x278, 0x279, 0x27A, 0x27B, 0x27E, 0x27F,
+        0x281, 0x282, 0x283, 0x284, 0x2AD, 0x2AE, 0x2AF, 0x2B1, 0x2B2, 0x2B3,
+        0x2B4, 0x2C6, 0x302, 0x31D,
+    ):
+        f[k] = 1
+    f[0x273] = 2
+
+    # Holding Wooden Sword (9): F03.MES must resolve to F03_01.MES (idle), NOT F03_01B.MES!
+    # And solver must guide F02_01 -> F23_04 (按门铃 + 开门把手 x2) -> F15.MES!
+    st = GameState(
+        source="live_ram", source_label="t32", mes_name="F02_01.MES", flags=bytes(f),
+        bg_name="H02.GP8", a6_name="H02_01.A6", items=(9, 2, 17, 5, 16, 11, 3, 4), has_inventory=True,
+    )
+    res = solver.solve(st)
+    assert all("F03_01B" not in s.scene_mes for s in res.steps), [s.scene_mes for s in res.steps]
+    assert res.status_kind == "prereq_chain" and "神奈公寓走廊" in res.summary and "神奈房间" in res.summary, (res.status_kind, res.summary)
+    assert any("门铃" in s.title for s in res.steps) and any("门把手" in s.title for s in res.steps), [s.title for s in res.steps]
+
+    # Without Wooden Sword (9): F03.MES DOES resolve to F03_01B.MES!
+    st_no_sword = GameState(
+        source="live_ram", source_label="t32_ns", mes_name="F02_01.MES", flags=bytes(f),
+        bg_name="H02.GP8", a6_name="H02_01.A6", items=(2, 17, 5), has_inventory=True,
+    )
+    res_ns = solver.solve(st_no_sword)
+    assert res_ns.status_kind == "go_room" and any("F03_01B" in s.debug_info for s in res_ns.steps), [s.debug_info for s in res_ns.steps]
+    print("[PASS] Test 32 (F03 C0[10]==9 inventory room branch & Stage 2.5 door-exit unlock F23_04 -> F15): OK")
+
+
+def test_cross_route_bfs_isolation_and_move_edge_writes(solver: HintSolver) -> None:
+    """Test 33: BFS must not leak E-route rooms past F18->E18_01; Stage 2b simulates Move-edge flag writes (F21_01->F25.MES F[0x2b7]=1 -> F25_05)."""
+    from state_reader import GameState
+
+    f = bytearray(8192)
+    for k in (
+        0x270, 0x271, 0x275, 0x276, 0x278, 0x279, 0x27A, 0x27B, 0x27E, 0x27F,
+        0x281, 0x282, 0x283, 0x284, 0x286, 0x287, 0x288, 0x289, 0x28A, 0x28B,
+        0x28C, 0x28D, 0x28E, 0x28F, 0x290, 0x291, 0x292, 0x293, 0x294, 0x295,
+        0x296, 0x297, 0x298, 0x299, 0x29A, 0x29B, 0x29C, 0x29D, 0x29E, 0x29F,
+        0x2A0, 0x2AD, 0x2AE, 0x2AF, 0x2B1, 0x2B2, 0x2B3, 0x2B4, 0x2B5, 0x2C6,
+        0x302, 0x31D,
+    ):
+        f[k] = 1
+    f[0x273] = 2
+
+    rr, _ = solver._build_reachable_world("F14_01.MES", bytes(f))
+    assert "E28.MES" not in rr and "E04.MES" not in rr, f"Leaked E-route rooms past F18->E18_01: {sorted(rr.keys())}"
+
+    st = GameState(
+        source="live_ram", source_label="t33", mes_name="F14_01.MES", flags=bytes(f),
+        bg_name="H14_2.GP8", a6_name="H14_01.A6", items=(9, 2, 17, 5, 16, 11, 3, 4, 1), has_inventory=True,
+    )
+    res = solver.solve(st)
+    by_rm = {s.scene_mes: s for s in res.steps}
+    assert "F25.MES" in by_rm and "F18.MES" in by_rm and "E28.MES" not in by_rm, list(by_rm.keys())
+    assert by_rm["F25.MES"].tag_kind == "exclusive" and "留在【香织线】" in by_rm["F25.MES"].tag
+    assert by_rm["F18.MES"].tag_kind == "cross" and "切入【神奈线】" in by_rm["F18.MES"].tag
+    print("[PASS] Test 33 (Cross-route BFS isolation & Stage 2b Move-edge flag writes F21_01->F25_05): OK")
+
+
+def test_kaori_company_corridor_and_office_dead_end(solver: HintSolver) -> None:
+    """Test 34: F26_01 guides 20-click deep door F37_01 (not F36_01 dead-end) + F36_01 dead-end alert."""
+    from state_reader import GameState
+
+    # 1. F26_01.MES before deep door opens (F[0x55]==0, V[16]==5): must guide 15 more clicks & NOT push F36_01!
+    f26 = bytearray(8192)
+    f26[0x2BD] = 1
+    vv = [0] * 28
+    vv[16] = 5
+    st26_wait = GameState(
+        "live_ram", "t34_1", "F26_01.MES", bytes(f26), bg_name="H26.GP8", a6_name="H26_01.A6",
+        vars_v=tuple(vv), items=(9, 2, 5), has_inventory=True,
+    )
+    res_w = solver.solve(st26_wait)
+    assert res_w.status_kind == "in_scene" and "5/20" in res_w.summary and "15" in res_w.summary, (res_w.status_kind, res_w.summary)
+    assert all("F36_01" not in s.scene_mes for s in res_w.steps)
+    assert any("双门分歧" in a.badge and a.jewel_recommended for a in res_w.branch_alerts), res_w.branch_alerts
+
+    # 2. F26_01.MES once F[0x55]==1: must immediately guide Move -> F37_01.MES (公司地下实验室)!
+    f26[0x55] = 1
+    vv[16] = 20
+    st26_open = GameState(
+        "live_ram", "t34_2", "F26_01.MES", bytes(f26), bg_name="H26.GP8", a6_name="H26_01.A6",
+        vars_v=tuple(vv), items=(9, 2, 5), has_inventory=True,
+    )
+    res_o = solver.solve(st26_open)
+    assert res_o.status_kind == "in_scene" and any("F37_01.MES" in s.debug_info for s in res_o.steps), [s.debug_info for s in res_o.steps]
+    assert any("公司地下实验室" in s.title for s in res_o.steps), [s.title for s in res_o.steps]
+
+    # 3. F36_01.MES with F[0x6c]==1: must report finished dead-end & alert to Jewel-load out!
+    f36 = bytearray(8192)
+    f36[0x6C] = 1
+    f36[0x2BE] = 1
+    st36 = GameState("live_ram", "t34_3", "F36_01.MES", bytes(f36), items=(9, 2, 5), has_inventory=True)
+    res36 = solver.solve(st36)
+    assert res36.status_kind == "cutscene" and "密室支线结局" in res36.summary, (res36.status_kind, res36.summary)
+    assert any("密室死路" in a.badge for a in res36.branch_alerts), res36.branch_alerts
+
+    print("[PASS] Test 34 (F26_01 20-click deep door F37_01, room name fix & F36_01 dead-end guard): OK")
+
+
+def test_finale_cros_in_and_a13_03_adms_escape(solver: HintSolver) -> None:
+    """Test 35: CROS_IN.MES 22-symbol keypad progress & A_13_03.MES A.D.M.S. Jewel escape to True Ending."""
+    from state_reader import GameState
+
+    # 1. CROS_IN.MES with V[2]==8 entered
+    vv = [0] * 28
+    vv[2] = 8
+    st_in = GameState("live_ram", "t35_1", "CROS_IN.MES", bytes(8192), vars_v=tuple(vv), items=(1,), has_inventory=True)
+    res_in = solver.solve(st_in)
+    assert res_in.status_kind == "in_scene" and "8/22" in res_in.summary, (res_in.status_kind, res_in.summary)
+    assert any("下4" in s.detail for s in res_in.steps), res_in.steps
+    assert any("王之名" in a.badge for a in res_in.branch_alerts), res_in.branch_alerts
+
+    # 2. A_13_03.MES sealed stone chamber before True Ending -> must direct to A.D.M.S. map (NOT ceiling/floor!)
+    f_end = bytearray(8192)
+    f_end[0x350] = 1
+    st_end = GameState("live_ram", "t35_2", "A_13_03.MES", bytes(f_end), items=(1,), has_inventory=True)
+    res_end = solver.solve(st_end)
+    assert res_end.status_kind == "in_scene" and "A.D.M.S." in res_end.summary, (res_end.status_kind, res_end.summary)
+    assert all("天花板" not in s.title for s in res_end.steps), [s.title for s in res_end.steps]
+    assert any("A.D.M.S." in a.title and "最前边" in a.guide_text for a in res_end.branch_alerts), res_end.branch_alerts
+
+    print("[PASS] Test 35 (CROS_IN.MES 22-symbol keypad & A_13_03.MES A.D.M.S. meta-escape): OK")
 
 
 def main() -> None:
@@ -847,10 +1618,27 @@ def main() -> None:
     test_move_subscene_and_external_item_scripts(solver)
     test_item_provenance_and_pickup_alerts(solver, base_flags)
     test_room_dispatcher_active_branch_alerts(solver)
+    test_auto_exit_scenes_and_consumed_item_guards(solver)
+    test_common_route_non01_hubs_and_22_chain(solver)
+    test_loop_timer_and_stage4_fallback(solver)
+    test_move_gate_dnf_and_no_false_exhausted(solver)
+    test_blocked_move_writers_flavor_filter_and_click_counts(solver)
+    test_cross_to_common_alerts_and_shadowed_item_pickups(solver)
+    test_stage3c_in_scene_a6_swap_prereq(solver)
+    test_cave_dungeon_names_a6_door_gating_and_directions(solver)
+    test_or_hotspot_constraints_and_cave_medal_puzzle(solver)
+    test_picross_answers_and_hidden_gui_drawer(solver)
+    test_non01_hub_cosmetic_write_expansion_and_relaxed_active_guard(solver)
+    test_two_hop_move_external_unlock_chain(solver)
+    test_kanna_entry_and_hidden_jewel_alerts(solver)
+    test_inventory_gated_room_branch_and_stage25_door_unlock(solver)
+    test_cross_route_bfs_isolation_and_move_edge_writes(solver)
+    test_kaori_company_corridor_and_office_dead_end(solver)
+    test_finale_cros_in_and_a13_03_adms_escape(solver)
     test_real_saves_robustness(solver)
     test_state_reader()
     test_gui_smoke(solver, base_flags)
-    print("\nALL 18 TESTS PASSED.")
+    print("\nALL 35 TESTS PASSED.")
 
 
 if __name__ == "__main__":

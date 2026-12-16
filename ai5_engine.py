@@ -471,7 +471,24 @@ def extract_expr_constraints(
     def walk(cur: ExprNode) -> bool:
         if isinstance(cur, BinOpNode):
             if cur.op == "&&":
-                return walk(cur.left) and walk(cur.right)
+                # Do NOT short-circuit: a non-eq sibling (e.g. `(V[13]==4)||(V[13]==5)`) must not hide `V[8]==14` or `F[...]==1`
+                l_ok = walk(cur.left)
+                r_ok = walk(cur.right)
+                return l_ok and r_ok
+            if cur.op == "||":
+                # Handle same-hotspot OR like `(V[13]==4)||(V[13]==5)` by recording the first hotspot id
+                def _v13_val(n: ExprNode) -> int | None:
+                    if isinstance(n, BinOpNode) and n.op == "==":
+                        if isinstance(n.left, VarNode) and n.left.kind == "V" and n.left.index == 13 and isinstance(n.right, ConstNode):
+                            return n.right.value
+                        if isinstance(n.right, VarNode) and n.right.kind == "V" and n.right.index == 13 and isinstance(n.left, ConstNode):
+                            return n.left.value
+                    return None
+                lv, rv = _v13_val(cur.left), _v13_val(cur.right)
+                if lv is not None and rv is not None:
+                    v_eqs.setdefault(13, lv)
+                    return True
+                return False
             if cur.op == "==":
                 if isinstance(cur.left, VarNode) and isinstance(cur.right, ConstNode):
                     if cur.left.kind == "V":
@@ -527,11 +544,27 @@ def extract_flag_dnf(node: ExprNode) -> list[list[tuple[int, int]]]:
     return []
 
 
-def extract_flag_dnf_bounds(node: ExprNode) -> list[list[tuple[int, str, int]]]:
+def _is_non_flag_leaf(node: ExprNode) -> bool:
+    """True for a comparison leaf that only involves V[]/C0[] registers and constants (no F[])."""
+    if not isinstance(node, BinOpNode) or node.op in ("&&", "||"):
+        return False
+    sides = (node.left, node.right)
+    has_reg = any(isinstance(s, VarNode) and s.kind != "F" for s in sides)
+    has_flag = any(isinstance(s, VarNode) and s.kind == "F" for s in sides)
+    return has_reg and not has_flag and all(isinstance(s, (VarNode, ConstNode)) for s in sides)
+
+
+def extract_flag_dnf_bounds(
+    node: ExprNode, ignore_non_flag: bool = False
+) -> list[list[tuple[int, str, int]]]:
     """
     Convert a flag-comparison expression into DNF clauses of `(flag_idx, op, val)`
     supporting `==`, `>`, `>=`, `<`, `<=`, and `!= 0` (normalized to `==` or `>=`).
+    With `ignore_non_flag=True`, register-only leaves (e.g. `V[21]==14`, `V[13]==231`)
+    are treated as always-true so a Move/action rule's flag gate can still be extracted.
     """
+    if ignore_non_flag and _is_non_flag_leaf(node):
+        return [[]]
     if isinstance(node, BinOpNode):
         l, r = node.left, node.right
         if node.op == "==":
@@ -563,8 +596,8 @@ def extract_flag_dnf_bounds(node: ExprNode) -> list[list[tuple[int, str, int]]]:
                 return [[(r.index, ">=", 1)]]
             return []
         if node.op == "&&":
-            l_dnf = extract_flag_dnf_bounds(l)
-            r_dnf = extract_flag_dnf_bounds(r)
+            l_dnf = extract_flag_dnf_bounds(l, ignore_non_flag)
+            r_dnf = extract_flag_dnf_bounds(r, ignore_non_flag)
             if not l_dnf or not r_dnf:
                 return []
             out: list[list[tuple[int, str, int]]] = []
@@ -575,8 +608,8 @@ def extract_flag_dnf_bounds(node: ExprNode) -> list[list[tuple[int, str, int]]]:
                         return out
             return out
         if node.op == "||":
-            l_dnf = extract_flag_dnf_bounds(l)
-            r_dnf = extract_flag_dnf_bounds(r)
+            l_dnf = extract_flag_dnf_bounds(l, ignore_non_flag)
+            r_dnf = extract_flag_dnf_bounds(r, ignore_non_flag)
             if not l_dnf or not r_dnf:
                 return []
             return (l_dnf + r_dnf)[:16]
@@ -745,6 +778,17 @@ def parse_top_level_room_chain(buf: bytes) -> list[JzBlock]:
         if not (j + 4 <= nxt <= n):
             break
         pos = nxt
+
+    if pos + 7 < n and buf[pos] != 0x0B:
+        limit = min(n - 7, 0x80)
+        for cand in range(pos, limit):
+            if buf[cand] == 0x0B:
+                _, j = parse_expr(buf, cand + 1)
+                if j + 4 <= n and j > cand + 1 and buf[j - 1] == 0xFF:
+                    tgt = struct.unpack_from("<I", buf, j)[0]
+                    if j + 4 <= tgt <= n:
+                        pos = cand
+                        break
 
     while pos + 7 < n and buf[pos] == 0x0B and pos not in seen:
         seen.add(pos)
